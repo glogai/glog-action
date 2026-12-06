@@ -91,6 +91,10 @@ inputs:
     description: "depscan refreshes the cached DB when it is older than this many hours. Default 168 (once a week)."
     required: false
     default: "168"
+  vdb-cache-cadence:
+    description: "How often the depscan VDB cache key rotates: 'weekly' (default, ISO-week key) or 'daily' (calendar-date key) for sub-day VDB freshness on runners with disk headroom. On a key miss glog.sh seeds the ~3.6 GB VDB locally from the copy baked into the scanner image (never a network DB download), and that baked VDB also stays the fallback when actions/cache has nothing to restore, so 'daily' costs one seed copy per day per repo. Note gscan.sh refuses a depscan run when the docker disk has less than GLOG_MIN_FREE_GB (5) GB free; set GLOG_ALLOW_LOW_DISK=1 to override."
+    required: false
+    default: 'weekly'
   sbom-only:
     description: "Skip SARIF and only produce the SBOM (passes --sbom-only to the resolver). Implies sbom=true. Default is false."
     required: false
@@ -348,24 +352,34 @@ runs:
     # depscan vulnerability DB (VDB) cache. The scanner image ships a baked
     # baseline; glog.sh seeds ~/.glog-vdb from it on a cold cache, depscan
     # refreshes it when older than VDB_AGE_HOURS, and actions/cache persists
-    # the refreshed copy (saved in the post step). Weekly key + restore prefix
-    # means a new entry is written at most once per week per repo.
+    # the refreshed copy (saved in the post step). The key rotates per the
+    # vdb-cache-cadence input (weekly by default, daily for sub-day freshness),
+    # so a new entry is written at most once per period per repo and a miss
+    # costs one local seed copy from the baked baseline, never a DB download.
+    # The output stays named `week` for both cadences so the restore step's
+    # condition is cadence-agnostic; anything but 'daily' falls back to weekly.
     - name: Compute depscan VDB cache key
       id: vdbkey
       if: ${{ inputs.vdb-cache == 'true' && (inputs.vex == 'true' || inputs.sbom == 'true' || inputs.sbom-only == 'true') }}
       run: |
         mkdir -p "$HOME/.glog-vdb"
-        echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        if [ "${INPUT_VDB_CACHE_CADENCE:-weekly}" = "daily" ]; then
+          echo "week=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+        else
+          echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+        fi
       shell: bash
+      env:
+        INPUT_VDB_CACHE_CADENCE: ${{ inputs.vdb-cache-cadence }}
 
     - name: Restore depscan VDB cache
       if: ${{ steps.vdbkey.outputs.week != '' }}
       uses: actions/cache@v4
       with:
         path: ~/.glog-vdb
-        key: glog-vdb-${{ runner.os }}-v6-${{ steps.vdbkey.outputs.week }}
+        key: glog-vdb-${{ runner.os }}-v7-${{ steps.vdbkey.outputs.week }}
         restore-keys: |
-          glog-vdb-${{ runner.os }}-v6-
+          glog-vdb-${{ runner.os }}-v7-
 
     - name: Glog Scan
       run: |
