@@ -754,6 +754,7 @@ scan_lang() {
     export GLOG_TOKEN
     docker run "${pull_args[@]}" --rm \
       "${EXTRA_ARGS[@]}" \
+      "${GLOG_FORWARD_ENV_ARGS[@]}" \
       -e GLOGSERVICE \
       -e GLOG_TOKEN \
       -e HOST_UID="$(id -u)" \
@@ -873,6 +874,27 @@ if [[ -n "${GLOG_VDB_REFRESH:-}" ]]; then
   fi
 fi
 export GLOG_OFFLINE
+# The container-side half of the same contract, mirroring gscan.sh's
+# GLOG_OFFLINE_ARGS: glog-tools' entrypoint.py gates the VDB provenance stamp
+# and the degraded marking on os.environ.get("GLOG_OFFLINE") INSIDE the scan
+# container, and a container on a proxied on-prem runner only reaches the
+# mirrors through the proxy trio. Exporting the four host-side is not enough -
+# docker hands a container only what the argv names. Built once here and
+# spliced into every scan-stage container (scan_lang's run, next to
+# EXTRA_ARGS). A name is forwarded only when the host actually sets it, in
+# the bare `-e NAME` form so docker reads the value from this shell's
+# environment and a proxy URL carrying credentials stays out of the argv
+# every `ps` on the runner can read. Unset, the array is empty and a plain
+# scan is byte-identical to one before this block existed.
+GLOG_FORWARD_ENV_ARGS=()
+for _glog_forward in GLOG_OFFLINE HTTP_PROXY HTTPS_PROXY NO_PROXY; do
+  if [[ -n "${!_glog_forward:-}" ]]; then
+    # shellcheck disable=SC2163  # deliberate: export the variable NAMED by $_glog_forward
+    export "$_glog_forward"
+    GLOG_FORWARD_ENV_ARGS+=(-e "$_glog_forward")
+  fi
+done
+unset _glog_forward
 REBUILD=false
 REBUILD_ARTIFACT="${REBUILD_ARTIFACT:-}"
 REBUILD_MANIFEST="${REBUILD_MANIFEST:-}"

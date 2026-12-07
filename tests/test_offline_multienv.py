@@ -370,6 +370,62 @@ class GlogShOfflineTests(unittest.TestCase):
     def dep_scan_calls(self) -> list[dict]:
         return [c for c in self.calls() if c["image"] == DEPSCAN_IMAGE]
 
+    def stage_calls(self) -> list[dict]:
+        # The scan-stage containers: a `docker run` told which stage image it
+        # is (the VDB seed / probe runs carry no -e GLOG_IMAGE).
+        return [c for c in self.calls()
+                if c["args"][:1] == ["run"] and "GLOG_IMAGE" in c["env"]]
+
+    # --- container-side forwarding (gscan.sh's GLOG_OFFLINE_ARGS mirror) ----
+
+    def test_offline_forwards_bare_glog_offline_into_every_stage_container(self):
+        result = self.run_scan(env={"GLOG_OFFLINE": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.stage_calls()
+        self.assertTrue(calls, "the offline run must still run stage containers")
+        for call in calls:
+            self.assertIn("GLOG_OFFLINE", call["env"])
+            self.assertIsNone(call["env"]["GLOG_OFFLINE"],
+                              "forwarded in the bare -e form, value read by docker "
+                              "from the host environment, not baked into the argv")
+
+    def test_proxy_trio_is_forwarded_bare_into_every_stage_container(self):
+        proxy = "http://user:pass@proxy.internal:3128"
+        result = self.run_scan(env={"GLOG_OFFLINE": "1", "HTTP_PROXY": proxy,
+                                    "HTTPS_PROXY": proxy,
+                                    "NO_PROXY": "localhost,169.254.169.254"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.stage_calls()
+        self.assertTrue(calls)
+        for call in calls:
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+                self.assertIn(name, call["env"], f"{name} must reach the container")
+                self.assertIsNone(call["env"][name], "bare -e form")
+            for arg in call["args"]:
+                self.assertNotIn("user:pass", arg,
+                                 "proxy credentials must not reach the docker argv")
+
+    def test_each_proxy_variable_is_forwarded_independently(self):
+        result = self.run_scan(env={"NO_PROXY": "localhost,169.254.169.254"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.stage_calls()
+        self.assertTrue(calls)
+        for call in calls:
+            self.assertIsNone(call["env"]["NO_PROXY"])
+            for name in ("GLOG_OFFLINE", "HTTP_PROXY", "HTTPS_PROXY"):
+                self.assertNotIn(name, call["env"],
+                                 f"{name} is unset on the host and must not appear")
+
+    def test_unset_offline_and_proxy_forward_none_of_the_four(self):
+        result = self.run_scan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = self.stage_calls()
+        self.assertTrue(calls, "the control run must actually reach a stage container")
+        for call in calls:
+            for name in ("GLOG_OFFLINE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"):
+                self.assertNotIn(name, call["env"],
+                                 f"nothing is set on the host, {name} must not appear")
+
     # --- offline neutralises the host-side network attempts -----------------
 
     def test_offline_skips_the_registry_probe_and_the_forced_pulls(self):
