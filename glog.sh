@@ -102,7 +102,21 @@ upload_vex() {
 # resolve crypto API usage.
 run_cbom() {
   local path="$1" registry="$2"
-  local image="${registry}${GLOG_SCAN_IMAGE_SBOM_CDXGEN}"
+  # Same override contract as scan_lang / gscan.sh's image_override: a local
+  # image named by GLOG_IMAGE_SBOM is used verbatim - no registry prefix, and
+  # no --pull always, because a local image is local and a registry pull of a
+  # name the registry has never seen is just a failed stage. Without the
+  # override, the pinned cdxgen image from the registry as before. The oss
+  # image carries node + cdxgen and now the cbom_detector.py too, so the
+  # one-image SCA stack (GLOG_IMAGE_SBOM=glog-scan-oss-cc90) runs CBOM without
+  # the 8.6 GB cdxgen image ever being pulled.
+  local run_image pull_args=()
+  if [[ -n "${GLOG_IMAGE_SBOM:-}" ]]; then
+    run_image="$GLOG_IMAGE_SBOM"
+  else
+    run_image="${registry}${GLOG_SCAN_IMAGE_SBOM_CDXGEN}"
+    pull_args=(--pull always)
+  fi
   mkdir -p "$path/.glog"
   echo "Generating CBOM (cryptographic inventory)"
   # 1) generator in crypto mode (strongest for Java), 2) our source detector
@@ -110,8 +124,8 @@ run_cbom() {
   # No FETCH_LICENSE override: the image enables license resolution
   # (Dockerfile.cdxgen) and turning it off leaves every CBOM component without
   # a license, the same fault the SBOM pass was fixed for.
-  if ! docker run --rm --pull always -v "$path:/app" --entrypoint sh \
-      -e CDXGEN_TIMEOUT_MS=600000 "$image" -c '
+  if ! docker run --rm "${pull_args[@]}" -v "$path:/app" --entrypoint sh \
+      -e CDXGEN_TIMEOUT_MS=600000 "$run_image" -c '
         rm -f /app/.glog/cbom.gen.json
         cdxgen --include-crypto --spec-version 1.6 -o /app/.glog/cbom.gen.json /app \
           || echo "WARNING: generator crypto pass failed; detector only."
@@ -613,11 +627,12 @@ scan_lang() {
   local privacy_tier=${9:-full}
   local api_url=${10:-}
 
-  local image_list="${IMAGE_MAP[$lang]:-}"
-  if [[ -z "$image_list" ]]; then
+  local pinned_images="${IMAGE_MAP[$lang]:-}"
+  if [[ -z "$pinned_images" ]]; then
     echo "  (skipping '$lang': no scanner image mapped — use --sbom / --inventory flags, not --lang)"
     return 0
   fi
+  local image_list="$pinned_images"
 
   # Local image override for one language, named GLOG_IMAGE_<LANG> with the
   # language upper-cased and '-' folded to '_' (GLOG_IMAGE_RESOLVER=...). Same
@@ -630,6 +645,16 @@ scan_lang() {
   fi
 
   for image_name in $image_list; do
+    # What the container is told it is: the pinned stage image, not the local
+    # override's name. entrypoint.py dispatches the pass on the exact tag (an
+    # override keeps the build and changes the name), and the stage-tuning
+    # conditions below key on the same names, so an override must carry the
+    # identity of the stage it replaces: running the oss image as the sbom
+    # stage (GLOG_IMAGE_SBOM=glog-scan-oss-cc90, the one-image SCA stack) has
+    # to run the cdxgen branch, not the depscan one. The docker reference
+    # below stays the override verbatim; only the identity is pinned.
+    local stage_image="$image_name"
+    [[ -n "$image_override" ]] && stage_image="${pinned_images%% *}"
     if [[ -n "${GLOG_DEPSCAN_VDB_VOLUME:-}" ]]; then
       if ! docker volume inspect "${GLOG_DEPSCAN_VDB_VOLUME}" > /dev/null 2>&1; then
         echo "Creating Docker volume: ${GLOG_DEPSCAN_VDB_VOLUME}"
@@ -655,7 +680,7 @@ scan_lang() {
       host_network="true"
     fi
 
-    if [[ "$image_name" == "${GLOG_SCAN_IMAGE_SBOM_CDXGEN}"* ]]; then
+    if [[ "$stage_image" == "${GLOG_SCAN_IMAGE_SBOM_CDXGEN}"* ]]; then
       # SBOM (cdxgen + mvnw) needs network egress to Maven Central / npm registry
       # and a persistent Maven cache to avoid re-downloading plugins each run.
       [[ "$host_network" == "true" ]] || EXTRA_ARGS+=(--network host)
@@ -675,7 +700,7 @@ scan_lang() {
     # Override the VEX builder baked into the oss image with a local copy: the
     # VEX logic changes far more often than the image, so this avoids rebuilding
     # and pushing a multi-GB scanner image for every change to vex_builder.py.
-    if [[ "$image_name" == "${GLOG_SCAN_IMAGE_OSS_DEPSCAN}"* && -n "${GLOG_VEX_BUILDER:-}" ]]; then
+    if [[ "$stage_image" == "${GLOG_SCAN_IMAGE_OSS_DEPSCAN}"* && -n "${GLOG_VEX_BUILDER:-}" ]]; then
       [[ -f "$GLOG_VEX_BUILDER" ]] || { echo "ERROR: GLOG_VEX_BUILDER=$GLOG_VEX_BUILDER not found" >&2; exit 1; }
       EXTRA_ARGS+=(-v "${GLOG_VEX_BUILDER}:/usr/local/glog/vex_builder.py:ro")
     fi
@@ -694,7 +719,7 @@ scan_lang() {
 
     # Host-side depscan VDB cache (baked baseline + incremental refresh).
     # A named volume (GLOG_DEPSCAN_VDB_VOLUME) takes precedence.
-    if [[ "$image_name" == "${GLOG_SCAN_IMAGE_OSS_DEPSCAN}"* && -z "${GLOG_DEPSCAN_VDB_VOLUME:-}" \
+    if [[ "$stage_image" == "${GLOG_SCAN_IMAGE_OSS_DEPSCAN}"* && -z "${GLOG_DEPSCAN_VDB_VOLUME:-}" \
           && "${GLOG_VDB_CACHE:-true}" == "true" ]]; then
       local vdb_dir="${GLOG_VDB_CACHE_DIR:-${HOME}/.glog-vdb}"
       mkdir -p "$vdb_dir"
@@ -748,7 +773,7 @@ scan_lang() {
       -e IGNORE="$ignore" \
       -e CLIENT="$client" \
       -e ENV="$env" \
-      -e GLOG_IMAGE="$image_name" \
+      -e GLOG_IMAGE="$stage_image" \
       -e HOST_PROJECT_PATH="$path" \
       -e GLOG_COMPONENT="${GLOG_COMPONENT:-$(basename "$path")}" \
       -e GLOG_BRANCH="${GLOG_BRANCH:-${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-${BUILD_SOURCEBRANCHNAME:-${CI_COMMIT_REF_NAME:-${BRANCH_NAME:-}}}}}}" \
