@@ -76,6 +76,9 @@ class GlogShCbomFlowTests(unittest.TestCase):
                 out.append({"args": []})
             elif out:
                 out[-1]["args"].append(line)
+        # The disk guard queries docker (info, image inspect, ps) without
+        # starting anything; housekeeping is not a stage invocation.
+        out[:] = [c for c in out if c["args"] and c["args"][0] in ("run", "pull", "manifest")]
         for call in out:
             args = call["args"]
             # run_cbom ends `... IMAGE -c SCRIPT`, so the image is the token

@@ -55,6 +55,17 @@ declare -A IMAGE_MAP=(
   [vex]="$GLOG_SCAN_IMAGE_OSS_DEPSCAN"
 )
 
+# Download estimates (GB) for the preflight_space budget. Only the images
+# big enough to matter get an entry; the scanner images all fit the assumed
+# default. They are download estimates, not the on-disk truth: see the
+# measured sizes in glog-tools/docs/ci-platform-readiness.md.
+GLOG_ASSUMED_IMAGE_GB="${GLOG_ASSUMED_IMAGE_GB:-2}"
+declare -A GLOG_IMAGE_GB=(
+  ["$GLOG_SCAN_IMAGE_OSS_DEPSCAN"]=6
+  ["$GLOG_SCAN_IMAGE_SBOM_CDXGEN"]=4
+  ["$GLOG_SCAN_IMAGE_REACHABILITY_REACHABILITY"]=3
+)
+
 upload_vex() {
   local vex_file="$1/.glog/vex.cdx.json"
   if [[ ! -s "$vex_file" ]]; then
@@ -615,6 +626,132 @@ verify_images() {
   fi
 }
 
+# --- disk budget guard -------------------------------------------------------
+# Every stage pulls its own image and the first deps scan seeds a multi-GB
+# VDB; a run that fills the disk mid-scan is the one failure mode this driver
+# had no answer for (gscan.sh only warns). Before the first container starts,
+# estimate what the selected stages still have to download and refuse up
+# front when the tightest involved filesystem cannot hold it. Images already
+# on disk (pre-baked runners) and local GLOG_IMAGE_<LANG> overrides cost
+# nothing. GLOG_MIN_FREE_GB pins a hard floor over the estimate (0 disables
+# the check); GLOG_SKIP_SPACE_CHECK=true is the escape hatch.
+free_gb() {
+  df -P --block-size=1G "$1" 2>/dev/null | awk 'NR==2 {print $4}'
+}
+
+estimate_space_gb() {
+  local registry="$1"; shift
+  local lang image image_var ref size total=0
+  for lang in "$@"; do
+    [[ -z "${IMAGE_MAP[$lang]:-}" ]] && continue
+    image_var="GLOG_IMAGE_$(printf '%s' "$lang" | tr '[:lower:]-' '[:upper:]_')"
+    # A local override is already on disk; a stage with no local image and no
+    # registry hit yet is a download waiting to happen.
+    [[ -n "${!image_var:-}" ]] && continue
+    for image in ${IMAGE_MAP[$lang]}; do
+      docker image inspect "${registry}${image}" > /dev/null 2>&1 && continue
+      size="${GLOG_IMAGE_GB[$image]:-$GLOG_ASSUMED_IMAGE_GB}"
+      total=$((total + size))
+    done
+  done
+  # The first deps scan seeds the VDB from the image baseline (scan_lang).
+  if [[ " $* " == *" oss "* && -z "$(ls -A "${GLOG_VDB_CACHE_DIR:-${HOME}/.glog-vdb}" 2>/dev/null)" ]]; then
+    total=$((total + 5))
+  fi
+  # Working room: scoped copy, scanner scratch, .glog artifacts.
+  echo $((total + 2))
+}
+
+preflight_space() {
+  SPACE_START_GB="?"
+  SPACE_START_WHERE="?"
+  if [[ "${GLOG_SKIP_SPACE_CHECK:-false}" == "true" ]]; then
+    echo "Space check skipped (GLOG_SKIP_SPACE_CHECK=true)."
+    return 0
+  fi
+  command -v docker > /dev/null 2>&1 || return 0
+  local need min avail d lowest=-1 lowest_dir=""
+  need="$(estimate_space_gb "$REGISTRY" "$@")"
+  # An explicit GLOG_MIN_FREE_GB overrides as a floor - and 0 disables the
+  # whole check, the same convention gscan.sh's preflight uses. Unset means
+  # "trust the estimate".
+  if [[ -n "${GLOG_MIN_FREE_GB:-}" ]]; then
+    min="${GLOG_MIN_FREE_GB}"
+    [[ "$min" =~ ^[0-9]+$ ]] || min=0
+    (( min == 0 )) && return 0
+    (( min > need )) && need="$min"
+  fi
+  (( need == 0 )) && return 0
+  local docker_root
+  docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
+  [[ -n "$docker_root" && -d "$docker_root" ]] || docker_root=/var/lib/docker
+  for d in "$SCAN_PATH" "${TMPDIR:-/tmp}" "$docker_root"; do
+    avail="$(free_gb "$d")"
+    [[ "$avail" =~ ^[0-9]+$ ]] || continue
+    (( lowest < 0 || avail < lowest )) && { lowest="$avail"; lowest_dir="$d"; }
+  done
+  # No readable df is no reason to block a run.
+  (( lowest < 0 )) && return 0
+  SPACE_START_GB="$lowest"
+  SPACE_START_WHERE="$lowest_dir"
+  if (( lowest < need )); then
+    echo "ERROR: this scan needs ~${need}G free (image pulls + VDB + scratch) but ${lowest}G is free on $lowest_dir." >&2
+    echo "       Free space with 'glog.sh clean', pin --lang to fewer stages," >&2
+    echo "       pre-pull the images, or set GLOG_MIN_FREE_GB=0 to proceed anyway." >&2
+    exit 3
+  fi
+  echo "Space check: ~${need}G needed; ${lowest}G free ($lowest_dir)."
+}
+
+# Leftovers of crashed runs: Ctrl-C between container exits, a restarted
+# daemon, a killed stage. During a scan only files older than the age filter
+# are touched, so a concurrent run is never disturbed; 'glog.sh clean' calls
+# this with no age filter because the user asked for a clean slate.
+sweep_stale_tmp() {
+  # ${1-...} not ${1:-...}: 'clean' passes the empty string to mean "no age
+  # filter", which the :- form would silently turn back into the default.
+  local max_age="${1-1440}"
+  local -a age=()
+  [[ -n "$max_age" ]] && age=(-mmin "+$max_age")
+  find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'glog-src*' \
+    -o -name 'glog-cbom-upload.json' -o -name 'glog-sbom-quality.json' \
+    -o -name 'glog-vex-upload.json' -o -name 'glog-resolver-*' \) \
+    "${age[@]}" -exec rm -rf {} + 2>/dev/null || true
+  # --rm covers every normal exit; only a crashed daemon leaves exited scan
+  # containers behind. Match our image family so no user container is touched.
+  local c
+  while read -r c; do
+    [[ -n "$c" ]] && docker rm -v "$c" > /dev/null 2>&1 || true
+  done < <(docker ps -a --format '{{.ID}} {{.Image}}' 2>/dev/null | awk '$2 ~ /glog-scan/ {print $1}')
+}
+
+# One small file per run so operators can see what a scan costs before they
+# policy-gate it: what was free at the start, what the glog images weigh, what
+# .glog produced.
+report_space_usage() {
+  local proj="$1"; shift
+  mkdir -p "$proj/.glog" 2>/dev/null || return 0
+  local report="$proj/.glog/disk-usage.txt"
+  local lang image used=0 size
+  {
+    date -u +%FT%TZ
+    echo "stages: $*"
+    echo "free at start: ${SPACE_START_GB}G (${SPACE_START_WHERE})"
+    echo "free now: $(free_gb "$proj")G"
+    if command -v docker > /dev/null 2>&1; then
+      for lang in "$@"; do
+        for image in ${IMAGE_MAP[$lang]:-}; do
+          size="$(docker image inspect --format '{{.Size}}' "${REGISTRY}${image}" 2>/dev/null)" || continue
+          [[ "$size" =~ ^[0-9]+$ ]] && used=$((used + size / 1073741824))
+        done
+      done
+      echo "glog images on disk: ${used}G"
+    fi
+    du -sh "$proj/.glog" 2>/dev/null
+  } > "$report" 2>/dev/null
+  echo "Disk report: $(du -sh "$proj/.glog" 2>/dev/null | cut -f1) in .glog, ${SPACE_START_GB}G free at start (now $(free_gb "$proj")G) - $report"
+}
+
 scan_lang() {
   local lang=$1
   local path=$2
@@ -1043,10 +1180,15 @@ for cmd in "${COMMANDS[@]}"; do
       if [ -d "$PROJECT_PATH/.glog" ]; then
         rm -rf "$PROJECT_PATH"/.glog/*
       fi
+      echo "Sweeping glog temp files and crashed-run scan containers..."
+      sweep_stale_tmp ""
       ;;
     scan)
       SCAN_PATH="$PROJECT_PATH"
       touch "$SCAN_START_STAMP"
+      # Scraps of crashed runs from earlier sessions; the age filter leaves a
+      # concurrent live run's files alone.
+      sweep_stale_tmp
 
       if [[ ${#FILES[@]} -gt 0 ]]; then
         echo "Preparing scoped scan for selected files..."
@@ -1090,6 +1232,14 @@ for cmd in "${COMMANDS[@]}"; do
         verify_images "$REGISTRY" "${LANGUAGES[@]}"
       fi
 
+      # Same moment as the image check: LANGUAGES and the overrides are final,
+      # and nothing has been pulled or started yet.
+      if [[ "$REMEDIATE" == "true" ]]; then
+        preflight_space "${LANGUAGES[@]}" remediation
+      else
+        preflight_space "${LANGUAGES[@]}"
+      fi
+
       # Resolver passes. When the platform (committed / native SARIF UI) needs a
       # different structure than the Glog server, the resolver runs twice:
       #   1. server format, with upload  -> what the server ingests
@@ -1102,14 +1252,17 @@ for cmd in "${COMMANDS[@]}"; do
 
       if [[ -n "$SERVER_SARIF_FORMAT_TYPE" && "$SERVER_SARIF_FORMAT_TYPE" != "$SARIF_FORMAT_TYPE" && "$RESOLVER_UPLOAD" == "true" ]]; then
         echo "Resolver pass 1/2: format=$SERVER_SARIF_FORMAT_TYPE (server upload)"
-        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SERVER_SARIF_FORMAT_TYPE" "true" "$PRIVACY_TIER" "$GLOG_API_URL"
+        # The resolver's own verdict is the UPLOAD_FAILED line checked below
+        # (gated on --fail-on-upload-error), so a non-zero container exit -
+        # the jar's 2 for a refused upload - must not abort the run here.
+        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SERVER_SARIF_FORMAT_TYPE" "true" "$PRIVACY_TIER" "$GLOG_API_URL" || true
         echo "Resolver pass 2/2: format=$SARIF_FORMAT_TYPE (local/platform artifact)"
         # This pass only rewrites the local platform artifact. Keep it fully
         # offline so it cannot duplicate or fail an already-completed upload.
-        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SARIF_FORMAT_TYPE" "false" "none" "$GLOG_API_URL"
+        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SARIF_FORMAT_TYPE" "false" "none" "$GLOG_API_URL" || true
       else
         echo "Resolver pass: format=$SARIF_FORMAT_TYPE upload=$RESOLVER_UPLOAD"
-        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SARIF_FORMAT_TYPE" "$RESOLVER_UPLOAD" "$PRIVACY_TIER" "$GLOG_API_URL"
+        scan_lang "resolver" "$SCAN_PATH" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SARIF_FORMAT_TYPE" "$RESOLVER_UPLOAD" "$PRIVACY_TIER" "$GLOG_API_URL" || true
       fi
 
       if [[ "$WITH_VEX" == "true" ]]; then
@@ -1123,10 +1276,12 @@ for cmd in "${COMMANDS[@]}"; do
         sbom_quality_gate "$SCAN_PATH"
       fi
 
-      # The resolver container exits 0 even when its uploads failed (entrypoint.py
-      # discards the jar's exit code), so the only signal is the UPLOAD_FAILED line
-      # it writes to .glog/glog-scan.log. Only a log written by this run counts:
-      # glog.sh does not empty .glog/ first, so an older log must not trip it.
+      # The resolver may exit non-zero on a refused upload (the entrypoint
+      # propagates the jar's code since e17ec6c), but the accepted verdict is
+      # the UPLOAD_FAILED line it writes to .glog/glog-scan.log, which decides
+      # the --fail-on-upload-error exit. Only a log written by this run
+      # counts: glog.sh does not empty .glog/ first, so an older log must not
+      # trip it.
       if [[ "$RESOLVER_UPLOAD" == "true" ]]; then
         _rlog="$SCAN_PATH/.glog/glog-scan.log"
         if [[ -f "$_rlog" && "$_rlog" -nt "$SCAN_START_STAMP" ]] && grep -q 'UPLOAD_FAILED' "$_rlog"; then
@@ -1137,6 +1292,7 @@ for cmd in "${COMMANDS[@]}"; do
 
        persist_scoped_scan_artifacts "$SCAN_PATH" "$PROJECT_PATH"
        verify_scan_artifacts "$PROJECT_PATH"
+       report_space_usage "$PROJECT_PATH" "${LANGUAGES[@]}"
        # On the real tree, not a scoped copy: the fixes have to land where the
        # developer will apply them, and the persisted SARIF is there too.
        if [[ "$REMEDIATE" == "true" ]]; then
