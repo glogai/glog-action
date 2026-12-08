@@ -270,7 +270,10 @@ dependencies with the runner's own `python3`. Produces
 the server for VEX and findings land in `.glog/sca-findings.json`.
 `--cbom` needs the container stages and is skipped with a warning.
 Implies `--sbom`. Overrides: `GLOG_SCA_CLI_DIR` (pre-fetched CLI copy,
-also required with `GLOG_OFFLINE=1`), `GLOG_IMAGE_SCACLI` (image tag).
+also required with `GLOG_OFFLINE=1`), `GLOG_IMAGE_SCACLI` (image tag),
+`GLOG_GHCR_TOKEN` + `GLOG_GHCR_USER` (PAT with `read:packages` for a
+private package; the pull is anonymous otherwise, and `GITHUB_TOKEN` is
+used as a fallback when present).
 
 Example:
 

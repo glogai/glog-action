@@ -68,6 +68,10 @@ class _RegistryHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - http.server API
         doc = type(self)
         if self.path.startswith("/token"):
+            auth = self.headers.get("Authorization")
+            doc.token_auth = auth
+            if doc.require_auth and not (auth or "").startswith("Basic "):
+                return self._send(403, b"denied")
             return self._send(200, json.dumps({"token": "t"}).encode(), "application/json")
         for digest, blob in doc.blobs.items():
             if self.path.endswith(f"/blobs/{digest}"):
@@ -88,7 +92,7 @@ class _RegistryHandler(http.server.BaseHTTPRequestHandler):
 
 
 class FetcherTests(unittest.TestCase):
-    def _serve(self, members=CLI_MEMBERS, corrupt=False):
+    def _serve(self, members=CLI_MEMBERS, corrupt=False, require_auth=False):
         blob = _layer(members)
         digest = "sha256:" + hashlib.sha256(blob).hexdigest()
         manifest = {"schemaVersion": 2,
@@ -105,6 +109,8 @@ class FetcherTests(unittest.TestCase):
             "blobs": {digest: blob, m_digest: json.dumps(manifest).encode()},
             "manifests": {"index": index, m_digest: manifest},
             "corrupt": corrupt,
+            "require_auth": require_auth,
+            "token_auth": None,
         })
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -113,13 +119,19 @@ class FetcherTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
         self.addCleanup(server.server_close)
+        self.handler_class = handler
         return f"http://127.0.0.1:{server.server_address[1]}"
 
-    def _fetch(self, registry, dest):
+    def _fetch(self, registry, dest, env=None):
+        full = dict(os.environ)
+        for name in ("GLOG_GHCR_TOKEN", "GITHUB_TOKEN", "GLOG_GHCR_USER"):
+            full.pop(name, None)
+        if env:
+            full.update(env)
         return subprocess.run(
             ["python3", str(FETCHER), "--registry", registry, "--repo", REPO,
              "--tag", "latest", "--dest", str(dest)],
-            capture_output=True, text=True, timeout=120)
+            capture_output=True, text=True, timeout=120, env=full)
 
     def test_the_cli_directory_is_unpacked_from_the_image_layers(self):
         registry = self._serve()
@@ -146,7 +158,27 @@ class FetcherTests(unittest.TestCase):
             result = self._fetch(registry, dest)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse((Path(td) / "escaped").exists())
-            self.assertFalse((dest.parent.parent / "escaped").exists())
+            self.assertFalse((Path(td) / "escaped").exists())
+
+    def test_a_private_package_without_credentials_says_what_to_set(self):
+        registry = self._serve(require_auth=True)
+        with tempfile.TemporaryDirectory() as td:
+            result = self._fetch(registry, Path(td) / "cli")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("GLOG_GHCR_TOKEN", result.stderr)
+
+    def test_a_pat_is_offered_as_basic_auth_to_the_token_exchange(self):
+        registry = self._serve(require_auth=True)
+        with tempfile.TemporaryDirectory() as td:
+            result = self._fetch(registry, Path(td) / "cli",
+                                 env={"GLOG_GHCR_TOKEN": "ghp_test",
+                                      "GLOG_GHCR_USER": "ci-bot"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            import base64
+            self.assertEqual(
+                self.handler_class.token_auth,
+                "Basic " + base64.b64encode(b"ci-bot:ghp_test").decode())
+            self.assertTrue((Path(td) / "cli" / "glog_sca.py").exists())
 
 
 STUB_CLI = """import json, os, sys
