@@ -1,0 +1,74 @@
+# Example GitHub Actions workflow: SCA scan + CycloneDX VEX with glog.
+# Copy into your repo's .github/workflows/ and adjust. Not executed here -
+# it lives outside .github/workflows on purpose.
+#
+# glogai/glog-action IS the client entry point; sca-lite makes the SCA job
+# work on plain hosted runners: the glog-sca CLI is fetched from ghcr.io
+# through the registry HTTP API and resolves on the runner - no docker,
+# no multi-GB scanner pulls.
+#
+# What you get out of .glog/: sbom.cdx.json, sbom.gaps.json and (with a
+# GLOG_TOKEN secret) sca-findings.json from the server-side VEX.
+name: scan-and-vex
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+
+jobs:
+  sca-lite:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Glog SCA (sca-lite, standard)
+        uses: glogai/glog-action@v1
+        with:
+          sca-lite: 'true'
+          sca-quality: standard   # draft | standard | full
+          vex: 'true'             # server-side VEX when the token is set
+          on-prem-upload: 'true'
+          glog-token: ${{ secrets.GLOG_TOKEN }}
+          # Optional tenant override; otherwise derived from client/env.
+          api-url: ''             # e.g. https://org.glog.ai
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: glog-sca
+          path: |
+            .glog/sbom.cdx.json
+            .glog/sbom.gaps.json
+            .glog/sca-findings.json
+
+  # Full tier (SAST, CBOM, local VDB verdicts): same action, no sca-lite -
+  # hosted runners have a docker daemon, so the image stages run. Pin the
+  # languages you actually have; every extra one is another multi-GB image.
+  #
+  #   full:
+  #     runs-on: ubuntu-latest
+  #     permissions:
+  #       contents: read
+  #       security-events: write   # only with upload: true
+  #     steps:
+  #       - uses: actions/checkout@v4
+  #       - name: Free disk space
+  #         run: |
+  #           sudo rm -rf /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+  #           sudo docker image prune -af >/dev/null || true
+  #       # VEX not_affected verdicts need dependencies installed IN THE TREE
+  #       # (npm ci / pip install -r / mvn -B dependency:resolve / go mod
+  #       # vendor ...), or every statement stays in_triage.
+  #       - uses: glogai/glog-action@v1
+  #         with:
+  #           lang: python,javascript,sbom,oss
+  #           ignore: .venv,node_modules,dist,build
+  #           sbom: 'true'
+  #           vex: 'true'
+  #           sarif-format-type: GITHUB
+  #           glog-token: ${{ secrets.GLOG_TOKEN }}

@@ -371,6 +371,9 @@ Options:
   --inventory               Force the inventory scanner to run (in addition to detected languages)
   --sbom                    Generate a CycloneDX SBOM via resolver (--with-sbom)
   --sbom-only               Skip SARIF, only produce the SBOM (implies --sbom)
+  --sca-lite                docker-free SCA: fetch the glog-sca CLI from ghcr via the
+                            registry API and resolve on the runner (no daemon needed).
+  --sca-quality <lvl>       Quality dial for --sca-lite: draft|standard|full (default standard).
   --cbom                    Generate a CycloneDX CBOM (cryptographic inventory) and upload it.
   --sbom-min-grade <A-F>    Fail (exit 3) when the SBOM quality grade is worse than this (implies --sbom).
   --vex                     Generate a VEX with depscan + reachability (implies --sbom).
@@ -711,14 +714,18 @@ sweep_stale_tmp() {
   # ${1-...} not ${1:-...}: 'clean' passes the empty string to mean "no age
   # filter", which the :- form would silently turn back into the default.
   local max_age="${1-1440}"
+  local skip_docker="${2:-}"
   local -a age=()
   [[ -n "$max_age" ]] && age=(-mmin "+$max_age")
   find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'glog-src*' \
     -o -name 'glog-cbom-upload.json' -o -name 'glog-sbom-quality.json' \
-    -o -name 'glog-vex-upload.json' -o -name 'glog-resolver-*' \) \
+    -o -name 'glog-vex-upload.json' -o -name 'glog-resolver-*' \
+    -o -name 'glog-sca-cli-*' \) \
     "${age[@]}" -exec rm -rf {} + 2>/dev/null || true
   # --rm covers every normal exit; only a crashed daemon leaves exited scan
   # containers behind. Match our image family so no user container is touched.
+  [[ "$skip_docker" == "nodocker" ]] && return 0
+  command -v docker > /dev/null 2>&1 || return 0
   local c
   while read -r c; do
     [[ -n "$c" ]] && docker rm -v "$c" > /dev/null 2>&1 || true
@@ -733,10 +740,12 @@ report_space_usage() {
   mkdir -p "$proj/.glog" 2>/dev/null || return 0
   local report="$proj/.glog/disk-usage.txt"
   local lang image used=0 size
+  # sca-lite never runs preflight_space, so the start figure may not exist.
+  local start_gb="${SPACE_START_GB:-?}" start_where="${SPACE_START_WHERE:-?}"
   {
     date -u +%FT%TZ
     echo "stages: $*"
-    echo "free at start: ${SPACE_START_GB}G (${SPACE_START_WHERE})"
+    echo "free at start: ${start_gb}G (${start_where})"
     echo "free now: $(free_gb "$proj")G"
     if command -v docker > /dev/null 2>&1; then
       for lang in "$@"; do
@@ -749,7 +758,63 @@ report_space_usage() {
     fi
     du -sh "$proj/.glog" 2>/dev/null
   } > "$report" 2>/dev/null
-  echo "Disk report: $(du -sh "$proj/.glog" 2>/dev/null | cut -f1) in .glog, ${SPACE_START_GB}G free at start (now $(free_gb "$proj")G) - $report"
+  echo "Disk report: $(du -sh "$proj/.glog" 2>/dev/null | cut -f1) in .glog, ${start_gb}G free at start (now $(free_gb "$proj")G) - $report"
+}
+
+# The docker-free SCA path. The glog-sca CLI ships as a ghcr image like every
+# other stage, but this path needs no docker daemon: sca_cli_fetch.py pulls
+# it through the registry HTTP API and the runner's own python3 executes it.
+# That is the whole story for runners without a daemon (Bitbucket Pipelines,
+# agents that cannot spare the gigabytes for the scanner pair): resolution
+# stays on the runner, only the SBOM travels to the server for VEX when a
+# token is present.
+run_sca_lite() {
+  local proj="$1"
+  local quality="${GLOG_SCA_QUALITY:-standard}"
+  if ! command -v python3 > /dev/null 2>&1; then
+    echo "ERROR: --sca-lite needs python3 on the runner; it is the engine." >&2
+    return 3
+  fi
+  local stage="${GLOG_IMAGE_SCACLI:-$GLOG_SCAN_IMAGE_SCACLI_SCACLI}"
+  local cli_dir="${GLOG_SCA_CLI_DIR:-${TMPDIR:-/tmp}/glog-sca-cli-${stage}}"
+  if [[ ! -f "$cli_dir/glog_sca.py" ]]; then
+    if [[ "${GLOG_OFFLINE:-}" == "1" ]]; then
+      echo "ERROR: --sca-lite offline needs a pre-seeded GLOG_SCA_CLI_DIR." >&2
+      return 3
+    fi
+    if ! python3 "$ACTION_DIR/sca_cli_fetch.py" --repo "glogai/${stage}" \
+        --tag latest --dest "$cli_dir"; then
+      echo "ERROR: the glog-sca CLI could not be fetched from ghcr.io." >&2
+      echo "       Point GLOG_SCA_CLI_DIR at a pre-fetched copy, or drop --sca-lite." >&2
+      return 3
+    fi
+  fi
+  mkdir -p "$proj/.glog"
+  local -a args=(scan --src "$proj" --quality "$quality"
+                 --out "$proj/.glog/sbom.cdx.json"
+                 --gaps-out "$proj/.glog/sbom.gaps.json")
+  local api="${GLOG_API_URL:-}"
+  if [[ -z "$api" && -n "$CLIENT" ]]; then
+    case "${ENV,,}" in
+      dev|development) api="https://${CLIENT}.dev.glog.ai" ;;
+      *) api="https://${CLIENT}.glog.ai" ;;
+    esac
+  fi
+  if [[ "$WITH_VEX" == "true" || "$RESOLVER_UPLOAD" == "true" ]]; then
+    if [[ -n "$api" && -n "${GLOG_TOKEN:-}" ]]; then
+      args+=(--server "$api" --token "$GLOG_TOKEN"
+             --findings-out "$proj/.glog/sca-findings.json")
+    else
+      echo "WARNING: --vex without GLOG_TOKEN / --api-url: the SBOM stays local." >&2
+    fi
+  fi
+  if [[ "$WITH_CBOM" == "true" ]]; then
+    echo "WARNING: --cbom needs the container stages (docker); skipped by --sca-lite." >&2
+  fi
+  echo "SCA (sca-lite): glog-sca ${quality} from ghcr.io/glogai/${stage}"
+  python3 "$cli_dir/glog_sca.py" "${args[@]}" || return 3
+  echo "SCA (sca-lite): SBOM -> $proj/.glog/sbom.cdx.json (gaps: .glog/sbom.gaps.json)"
+  return 0
 }
 
 scan_lang() {
@@ -961,6 +1026,7 @@ RESOLVER_UPLOAD=false
 WITH_SBOM=false
 WITH_VEX=false
 WITH_CBOM=false
+SCA_LITE=false
 SBOM_GATE_FAILED=false
 SBOM_ONLY=false
 SCL_UUID=""
@@ -1081,6 +1147,8 @@ while [[ $# -gt 0 ]]; do
     --sbom-min-grade) GLOG_SBOM_MIN_GRADE="$2"; WITH_SBOM=true; shift 2 ;;
     --vex) WITH_VEX=true; WITH_SBOM=true; shift ;;
     --sbom-only) SBOM_ONLY=true; WITH_SBOM=true; shift ;;
+    --sca-lite) SCA_LITE=true; WITH_SBOM=true; shift ;;
+    --sca-quality) GLOG_SCA_QUALITY="$2"; shift 2 ;;
     --scl-uuid) SCL_UUID="$2"; shift 2 ;;
     --privacy-tier) PRIVACY_TIER="$2"; shift 2 ;;
     --mock-resolver) MOCK_RESOLVER=true; shift ;;
@@ -1187,13 +1255,30 @@ for cmd in "${COMMANDS[@]}"; do
       SCAN_PATH="$PROJECT_PATH"
       touch "$SCAN_START_STAMP"
       # Scraps of crashed runs from earlier sessions; the age filter leaves a
-      # concurrent live run's files alone.
-      sweep_stale_tmp
+      # concurrent live run's files alone. sca-lite creates no containers, so
+      # its sweep stays off the docker CLI entirely.
+      if [[ "$SCA_LITE" == "true" ]]; then
+        sweep_stale_tmp 1440 nodocker
+      else
+        sweep_stale_tmp
+      fi
 
       if [[ ${#FILES[@]} -gt 0 ]]; then
         echo "Preparing scoped scan for selected files..."
         SCAN_PATH="$(prepare_scoped_files_dir "$PROJECT_PATH" "${FILES[@]}")"
         echo "Scoped scan directory: $SCAN_PATH"
+      fi
+
+      # The docker-free path: the whole image pipeline (verify, pull, resolver
+      # containers) is exactly what a runner without a daemon cannot do, so
+      # sca-lite takes a completely separate route through the fetched CLI.
+      if [[ "$SCA_LITE" == "true" ]]; then
+        run_sca_lite "$SCAN_PATH"
+        _sca_rc=$?
+        report_space_usage "$SCAN_PATH" sca-lite
+        [[ "$_sca_rc" -eq 0 ]] || exit "$_sca_rc"
+        persist_scoped_scan_artifacts "$SCAN_PATH" "$PROJECT_PATH"
+        exit 0
       fi
 
       if [[ ${#LANGUAGES[@]} -eq 0 ]]; then

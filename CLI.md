@@ -258,6 +258,39 @@ Example:
 --sbom-only
 ```
 
+### `--sca-lite`
+
+Docker-free SCA for runners without a daemon (Bitbucket Pipelines,
+Microsoft-hosted agents, disk-poor runners). `glog.sh` fetches the
+`glog-sca` CLI from the ghcr image `glog-scan-scacli-<tag>` through the
+registry HTTP API (`sca_cli_fetch.py`, no docker required) and resolves
+dependencies with the runner's own `python3`. Produces
+`.glog/sbom.cdx.json` + `.glog/sbom.gaps.json`; with `--vex` and a
+`GLOG_TOKEN` (plus `--api-url`/`--client`/`--env`) the SBOM is sent to
+the server for VEX and findings land in `.glog/sca-findings.json`.
+`--cbom` needs the container stages and is skipped with a warning.
+Implies `--sbom`. Overrides: `GLOG_SCA_CLI_DIR` (pre-fetched CLI copy,
+also required with `GLOG_OFFLINE=1`), `GLOG_IMAGE_SCACLI` (image tag).
+
+Example:
+
+```bash
+--sca-lite --sca-quality standard --vex
+```
+
+### `--sca-quality LEVEL`
+
+Quality dial for `--sca-lite`: `draft` (declared deps from manifests),
+`standard` (transitive closure from public registries, default) or
+`full` (adds build-tool deep resolution when the toolchain is installed
+on the runner).
+
+Example:
+
+```bash
+--sca-quality draft
+```
+
 ### `--scl-uuid UUID`
 
 Source Code Location UUID to bind SARIF/SBOM uploads to on the Glog server. If omitted, the server tries to match an existing SCL from the scan metadata and creates a new one automatically if no match is found.
