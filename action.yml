@@ -759,15 +759,20 @@ runs:
       shell: bash
 
 
+    - name: Note skipped SARIF upload
+      if: ${{ inputs.upload == 'true' && hashFiles(format('{0}/.glog/glog-scan.sarif', inputs.path)) == '' }}
+      run: echo "::warning::upload=true but ${{ inputs.path }}/.glog/glog-scan.sarif does not exist (sca-lite scans produce no SARIF); skipping the Code Scanning upload." >&2
+      shell: bash
+
     - name: Upload report
-      if: ${{ inputs.upload == 'true' }}
+      if: ${{ inputs.upload == 'true' && hashFiles(format('{0}/.glog/glog-scan.sarif', inputs.path)) != '' }}
       uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: ${{ inputs.path }}/.glog/glog-scan.sarif
         category: Glog.AI 
 
     - name: Create / update issues from SARIF (dedupe by fingerprint)
-      if: ${{ inputs.issue == 'true' }}
+      if: ${{ inputs.issue == 'true' && hashFiles(format('{0}/.glog/glog-scan.sarif', inputs.path)) != '' }}
       id: upload-issues
       uses: actions/github-script@v8
       env:
