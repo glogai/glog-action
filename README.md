@@ -374,3 +374,11 @@ using the SBOM of the same run as input and reachability analysis. With
 **Install dependencies before the Glog step** (`npm ci`, a `.venv` inside the repo with
 requirements installed, `mvn dependency:resolve`, `go mod download`, `dotnet restore`).
 Without them reachability cannot prove packages unused and most results stay `in_triage`.
+
+## Known issues
+
+- **Cosmetic message duplication in server-generated SARIF for `--vex`
+  findings** (observed 2026-12-08): the finding message renders the CVE id
+  twice, e.g. `Vulnerability CVE-... in CVE-.../pkg:npm/...`. The findings,
+  rule ids, severities and locations are correct; only the human-readable
+  message text is duplicated.
