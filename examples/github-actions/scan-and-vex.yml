@@ -42,6 +42,7 @@ jobs:
         if: always()
         with:
           name: glog-sca
+          include-hidden-files: true   # .glog/ is a dot-directory
           path: |
             .glog/sbom.cdx.json
             .glog/sbom.gaps.json

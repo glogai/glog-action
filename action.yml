@@ -672,6 +672,7 @@ runs:
         name: glog-ai-remediation
         path: ${{ inputs.path }}/.glog/glog-ai-*
         if-no-files-found: warn
+        include-hidden-files: true   # .glog is a dot-directory
 
     - name: Git Add report
       run: |
