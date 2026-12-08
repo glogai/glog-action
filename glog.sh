@@ -714,7 +714,10 @@ scan_lang() {
       run_image="$image_name"
     else
       run_image="${registry}${image_name}"
-      pull_args=(--pull always)
+      # An offline run executes the images pre-seeded on the host: a forced
+      # pull would turn every stage into a registry round trip that an
+      # air-gapped runner cannot complete.
+      [[ "${GLOG_OFFLINE:-}" == "1" ]] || pull_args=(--pull always)
     fi
 
     # Host-side depscan VDB cache (baked baseline + incremental refresh).
@@ -725,7 +728,9 @@ scan_lang() {
       mkdir -p "$vdb_dir"
       if [[ -z "$(ls -A "$vdb_dir" 2>/dev/null)" ]]; then
         echo "Seeding depscan VDB cache at $vdb_dir from image baseline..."
-        docker pull -q "$run_image" > /dev/null || true
+        # Pulling the seed image is a network attempt too: offline the image
+        # is already on the host (that is the premise of the run).
+        [[ "${GLOG_OFFLINE:-}" == "1" ]] || docker pull -q "$run_image" > /dev/null || true
         # Mount the host dir at /seed (not /vdb) so the baked /vdb stays visible.
         docker run --rm --entrypoint sh -v "$vdb_dir":/seed "$run_image" \
           -c 'cp -a /vdb/. /seed/ 2>/dev/null; chown -R '"$(id -u):$(id -g)"' /seed' \
@@ -749,6 +754,7 @@ scan_lang() {
     export GLOG_TOKEN
     docker run "${pull_args[@]}" --rm \
       "${EXTRA_ARGS[@]}" \
+      "${GLOG_FORWARD_ENV_ARGS[@]}" \
       -e GLOGSERVICE \
       -e GLOG_TOKEN \
       -e HOST_UID="$(id -u)" \
@@ -835,6 +841,60 @@ SUPPLY_CHAIN_OFFLINE="${SUPPLY_CHAIN_OFFLINE:-false}"
 SUPPLY_CHAIN_CACHE_ONLY="${SUPPLY_CHAIN_CACHE_ONLY:-false}"
 SUPPLY_CHAIN_FAIL_ON="${SUPPLY_CHAIN_FAIL_ON:-}"
 SUPPLY_CHAIN_FORMAT="${SUPPLY_CHAIN_FORMAT:-both}"
+# Air-gap / multi-environment contract (glog-tools docs/airgap-runbook.md):
+# the action (or a CLI user) exports GLOG_OFFLINE=1 for a run that must not
+# expect any egress, GLOG_VDB_REFRESH=never|<hours> for the depscan VDB refresh
+# policy, and HTTP_PROXY/HTTPS_PROXY for a proxied runner (NO_PROXY passes
+# through from the job environment untouched). gscan.sh forwards the proxy
+# variables into the scan containers; here the offline switch also neutralises
+# the two host-side network attempts this script makes on its own.
+GLOG_OFFLINE="${GLOG_OFFLINE:-}"
+if [[ "$GLOG_OFFLINE" == "1" ]]; then
+  # Belt and braces: gscan.sh derives offline from GLOG_OFFLINE, but the
+  # host-side scripts key on SUPPLY_CHAIN_OFFLINE directly, and an air-gapped
+  # run must never reach a registry even when the caller forgot the flag.
+  SUPPLY_CHAIN_OFFLINE=true
+  # The registry probe is itself a network attempt: an offline run trusts the
+  # images pre-seeded on the host, exactly as GLOG_SKIP_IMAGE_VERIFY=true does.
+  GLOG_SKIP_IMAGE_VERIFY=true
+fi
+if [[ -n "${GLOG_VDB_REFRESH:-}" ]]; then
+  if ! [[ "$GLOG_VDB_REFRESH" =~ ^(never|[1-9][0-9]*)$ ]]; then
+    echo "Invalid GLOG_VDB_REFRESH: $GLOG_VDB_REFRESH (expected 'never' or a positive number of hours)" >&2
+    exit 1
+  fi
+  # Normalize once for every VDB_AGE_HOURS injection below (and for gscan.sh,
+  # which sees the same exported pair): a number of hours reaches depscan
+  # unchanged, 'never' becomes a horizon the cached DB can never exceed -
+  # depscan's knob is an hour count, not the word.
+  if [[ "$GLOG_VDB_REFRESH" == "never" ]]; then
+    export VDB_AGE_HOURS=999999999
+  else
+    export VDB_AGE_HOURS="$GLOG_VDB_REFRESH"
+  fi
+fi
+export GLOG_OFFLINE
+# The container-side half of the same contract, mirroring gscan.sh's
+# GLOG_OFFLINE_ARGS: glog-tools' entrypoint.py gates the VDB provenance stamp
+# and the degraded marking on os.environ.get("GLOG_OFFLINE") INSIDE the scan
+# container, and a container on a proxied on-prem runner only reaches the
+# mirrors through the proxy trio. Exporting the four host-side is not enough -
+# docker hands a container only what the argv names. Built once here and
+# spliced into every scan-stage container (scan_lang's run, next to
+# EXTRA_ARGS). A name is forwarded only when the host actually sets it, in
+# the bare `-e NAME` form so docker reads the value from this shell's
+# environment and a proxy URL carrying credentials stays out of the argv
+# every `ps` on the runner can read. Unset, the array is empty and a plain
+# scan is byte-identical to one before this block existed.
+GLOG_FORWARD_ENV_ARGS=()
+for _glog_forward in GLOG_OFFLINE HTTP_PROXY HTTPS_PROXY NO_PROXY; do
+  if [[ -n "${!_glog_forward:-}" ]]; then
+    # shellcheck disable=SC2163  # deliberate: export the variable NAMED by $_glog_forward
+    export "$_glog_forward"
+    GLOG_FORWARD_ENV_ARGS+=(-e "$_glog_forward")
+  fi
+done
+unset _glog_forward
 REBUILD=false
 REBUILD_ARTIFACT="${REBUILD_ARTIFACT:-}"
 REBUILD_MANIFEST="${REBUILD_MANIFEST:-}"

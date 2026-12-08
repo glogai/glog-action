@@ -95,6 +95,18 @@ inputs:
     description: "How often the depscan VDB cache key rotates: 'weekly' (default, ISO-week key) or 'daily' (calendar-date key) for sub-day VDB freshness on runners with disk headroom. On a key miss glog.sh seeds the ~3.6 GB VDB locally from the copy baked into the scanner image (never a network DB download), and that baked VDB also stays the fallback when actions/cache has nothing to restore, so 'daily' costs one seed copy per day per repo. Note gscan.sh refuses a depscan run when the docker disk has less than GLOG_MIN_FREE_GB (5) GB free; set GLOG_ALLOW_LOW_DISK=1 to override."
     required: false
     default: 'weekly'
+  offline:
+    description: "Run with no egress expectations, for air-gapped and self-hosted runners: forces the supply-chain scan offline (persistent cache only, whatever supply-chain-offline says) and skips every resolver/OSV/VDB network attempt - the registry image probe, forced image pulls and the depscan VDB refresh all stay off. The scanner images and, for VEX/SBOM, the depscan VDB must be pre-seeded on the runner; see glog-tools docs/airgap-runbook.md. Offline runs stamp 'advisories: skipped (offline)' into the supply-chain result - never a silent clean pass. Default is false."
+    required: false
+    default: 'false'
+  vdb-refresh:
+    description: "How the depscan vulnerability DB may refresh from the network: 'never' (air-gapped: the baked/cached DB is used as-is, never refreshed) or an integer number of hours (refresh when older than that). Maps to GLOG_VDB_REFRESH and wins over vdb-age-hours when set; empty = leave the scanner default (168, once a week). See glog-tools docs/airgap-runbook.md."
+    required: false
+    default: ''
+  proxy:
+    description: "Optional http(s) proxy URL (e.g. http://proxy.internal:3128) forwarded to the scan containers as HTTP_PROXY/HTTPS_PROXY for runners that reach registries only through a proxy; NO_PROXY is not touched here and passes through from the job environment when already set. Empty = no proxy. See glog-tools docs/airgap-runbook.md."
+    required: false
+    default: ''
   sbom-only:
     description: "Skip SARIF and only produce the SBOM (passes --sbom-only to the resolver). Implies sbom=true. Default is false."
     required: false
@@ -461,6 +473,29 @@ runs:
         if [ -n "$INPUT_SUPPLY_CHAIN_FORMAT" ]; then
           ARGS+=("--supply-chain-format" "$INPUT_SUPPLY_CHAIN_FORMAT")
         fi
+        # Air-gap / multi-environment contract (glog-tools docs/airgap-runbook.md):
+        # the scanner side reads GLOG_OFFLINE / GLOG_VDB_REFRESH from the
+        # environment, and gscan.sh forwards HTTP_PROXY/HTTPS_PROXY/NO_PROXY
+        # into the scan containers when set. The input values arrive through
+        # the env: block below; nothing here is expanded by an expression.
+        if [ "$INPUT_OFFLINE" = "true" ]; then
+          export GLOG_OFFLINE=1
+          # Belt and braces: gscan.sh derives offline from GLOG_OFFLINE, but
+          # the host-side scripts also key on SUPPLY_CHAIN_OFFLINE directly,
+          # and an air-gapped run must never reach a registry by default.
+          export SUPPLY_CHAIN_OFFLINE=true
+        fi
+        if [ -n "$INPUT_VDB_REFRESH" ]; then
+          if [[ ! "$INPUT_VDB_REFRESH" =~ ^(never|[1-9][0-9]*)$ ]]; then
+            echo "::error::vdb-refresh must be 'never' or a positive number of hours (got '$INPUT_VDB_REFRESH')" >&2
+            exit 1
+          fi
+          export GLOG_VDB_REFRESH="$INPUT_VDB_REFRESH"
+        fi
+        if [ -n "$INPUT_PROXY" ]; then
+          export HTTP_PROXY="$INPUT_PROXY"
+          export HTTPS_PROXY="$INPUT_PROXY"
+        fi
         if [ "$INPUT_REBUILD" = "true" ]; then
           ARGS+=("--rebuild"
             "--rebuild-artifact" "$INPUT_REBUILD_ARTIFACT"
@@ -521,6 +556,9 @@ runs:
         INPUT_SUPPLY_CHAIN_CACHE_ONLY: ${{ inputs.supply-chain-cache-only }}
         INPUT_SUPPLY_CHAIN_FAIL_ON: ${{ inputs.supply-chain-fail-on }}
         INPUT_SUPPLY_CHAIN_FORMAT: ${{ inputs.supply-chain-format }}
+        INPUT_OFFLINE: ${{ inputs.offline }}
+        INPUT_VDB_REFRESH: ${{ inputs.vdb-refresh }}
+        INPUT_PROXY: ${{ inputs.proxy }}
         INPUT_REBUILD: ${{ inputs.rebuild }}
         INPUT_REBUILD_ARTIFACT: ${{ inputs.rebuild-artifact }}
         INPUT_REBUILD_PACKAGE: ${{ inputs.rebuild-package }}
