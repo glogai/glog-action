@@ -22,7 +22,8 @@ jobs:
   sca-lite:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: read    # sca-lite scans and uploads artifacts only
+      packages: read    # ghcr pull of the glog-sca CLI image
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +54,8 @@ jobs:
   #   full:
   #     runs-on: ubuntu-latest
   #     permissions:
-  #       contents: read
+  #       contents: write          # full mode commits glog-scan.sarif back
+  #       packages: read           # ghcr pulls of the scanner images
   #       security-events: write   # only with upload: true
   #     steps:
   #       - uses: actions/checkout@v4

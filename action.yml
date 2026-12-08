@@ -237,6 +237,7 @@ runs:
         NEED_ISSUES: ${{ inputs.issue }}
         NEED_AUTOFIX: ${{ inputs.autofix }}
         NEED_UPLOAD: ${{ inputs.upload }}
+        INPUT_SCA_LITE: ${{ inputs.sca-lite }}
         USER_TOKEN: ${{ inputs.github-token }}
       run: |
         set -u
@@ -256,7 +257,10 @@ runs:
         warnings=()
 
         # contents:write -- needed for `git push` of the committed SARIF.
-        # Probe by creating a tiny blob (no ref impact, no visible artifact).
+        # sca-lite never produces glog-scan.sarif, so nothing is staged,
+        # committed or pushed; demanding write there would reject the
+        # documented `permissions: contents: read` example config.
+        if [ "${INPUT_SCA_LITE:-false}" != "true" ]; then
         code=$(api POST "/repos/$REPO/git/blobs" '{"content":"glog-preflight","encoding":"utf-8"}')
         if [ "$code" != "201" ] && [ "$code" != "200" ]; then
           echo "::warning::contents:write probe returned HTTP $code: $(head -c 300 /tmp/glog_preflight.out)"
@@ -267,6 +271,7 @@ runs:
           else
             missing+=("contents: write")
           fi
+        fi
         fi
 
         # security-events:write -- only if SARIF upload to GitHub Security is on.
