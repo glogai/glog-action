@@ -306,6 +306,35 @@ Example:
 --sca-quality draft
 ```
 
+### `--sca-frozen` / `--sca-lock-update`
+
+Reproducible sca-lite runs. `--sca-lock-update` records the run's registry
+responses into `.glog-sca.lock` (at the scanned project root; override with
+`GLOG_SCA_LOCK`); commit that file. Later runs pass `--sca-frozen` and
+resolve **only** from the lock - no registry network, byte-stable SBOMs,
+and anything missing from the lock shows up as an honest gap rather than a
+silently different version. The GitHub Action inputs are `sca-lock-update`
+and `sca-frozen`.
+
+```bash
+# once, to create the lock:
+--sca-lite --sca-lock-update
+# in CI afterwards, for reproducible runs:
+--sca-lite --sca-frozen
+```
+
+### `--fail-on SEVERITY`
+
+Gate the run on server-side findings (`--vex` with `GLOG_TOKEN`/`--api-url`
+configured): exits **4** when any finding reaches `low`, `medium`, `high`
+or `critical`. Exit 4 is distinct from the scanner-failure code 3, so a
+pipeline can tell "vulnerable" from "broken". Ignored (with a warning) when
+no server findings were requested. Action input: `fail-on`.
+
+```bash
+--sca-lite --vex --fail-on high
+```
+
 ### `--scl-uuid UUID`
 
 Source Code Location UUID to bind SARIF/SBOM uploads to on the Glog server. If omitted, the server tries to match an existing SCL from the scan metadata and creates a new one automatically if no match is found.
