@@ -686,7 +686,9 @@ preflight_space() {
   fi
   (( need == 0 )) && return 0
   local docker_root
-  docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)"
+  # || true: a stopped daemon makes docker info exit non-zero, and a bare
+  # assignment would let set -e abort the scan without a single message.
+  docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
   [[ -n "$docker_root" && -d "$docker_root" ]] || docker_root=/var/lib/docker
   for d in "$SCAN_PATH" "${TMPDIR:-/tmp}" "$docker_root"; do
     avail="$(free_gb "$d")"
@@ -859,7 +861,12 @@ scan_lang() {
     local stage_image="$image_name"
     [[ -n "$image_override" ]] && stage_image="${pinned_images%% *}"
     if [[ -n "${GLOG_DEPSCAN_VDB_VOLUME:-}" ]]; then
-      if ! docker volume inspect "${GLOG_DEPSCAN_VDB_VOLUME}" > /dev/null 2>&1; then
+      # The variable accepts a named volume OR a host directory (the CI
+      # examples point it at a cached path). Only names go through
+      # docker-volume bookkeeping; a path just has to exist for -v.
+      if [[ "${GLOG_DEPSCAN_VDB_VOLUME}" == /* ]]; then
+        mkdir -p "${GLOG_DEPSCAN_VDB_VOLUME}"
+      elif ! docker volume inspect "${GLOG_DEPSCAN_VDB_VOLUME}" > /dev/null 2>&1; then
         echo "Creating Docker volume: ${GLOG_DEPSCAN_VDB_VOLUME}"
         docker volume create "${GLOG_DEPSCAN_VDB_VOLUME}"
       fi
@@ -1187,6 +1194,16 @@ case "$PRIVACY_TIER" in
   full|metrics|none) ;;
   *) echo "Invalid --privacy-tier: $PRIVACY_TIER (expected: full, metrics, none)"; exit 1 ;;
 esac
+
+# A relative --path reaches the containers as -v proj:/app, which docker
+# happily creates as a NAMED VOLUME - the scan then reads an empty /app and
+# returns an empty SBOM/SARIF with no error anywhere. Normalize here, where
+# a typo can still be reported as what it is.
+if [[ ! -d "$PROJECT_PATH" ]]; then
+  echo "ERROR: --path does not exist: $PROJECT_PATH" >&2
+  exit 1
+fi
+PROJECT_PATH="$(cd "$PROJECT_PATH" && pwd)"
 
 # The resolver (GlogService.buildBaseUrl) ignores GLOG_API_URL and derives the
 # server from CLIENT/ENV. An --api-url that names a different host would send
