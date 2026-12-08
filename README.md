@@ -179,6 +179,8 @@ If you see `Unable to upload "./.glog/glog-scan.sarif" as it is not valid SARIF`
 | `inventory` | No | `false` | Forces the `inventory` scanner to run in addition to auto-detected languages. Use when you want components/dependencies inventoried even though no language triggers it. |
 | `sbom` | No | `false` | Generates a CycloneDX SBOM via the resolver scanner (`--with-sbom`). The SBOM is written under `<path>/.glog/` as `*.cdx.json`. If `on-prem-upload: true`, the SBOM is also persisted on the Glog server alongside the SARIF (`persist` mode); otherwise it stays local (`stateless` mode). |
 | `sbom-only` | No | `false` | Skip SARIF and only produce the SBOM (passes `--sbom-only` to the resolver). Implies `sbom: true`. |
+| `sca-lite` | No | `false` | Docker-free SCA: fetches the `glog-sca` CLI from ghcr.io through the registry HTTP API and resolves dependencies on the runner - **no docker daemon needed** (works on any hosted runner). Produces `.glog/sbom.cdx.json` + `.glog/sbom.gaps.json`; with `vex: true` and a `glog-token`, the SBOM goes to the server for VEX. Implies `sbom: true`. |
+| `sca-quality` | No | `standard` | Quality dial for `sca-lite`: `draft` (declared deps from manifests), `standard` (transitive closure from public registries), `full` (adds build-tool deep resolution when the toolchain is on the runner). |
 | `scl-uuid` | No | - | Source Code Location UUID on the Glog server that both the SARIF and the SBOM upload bind to. When set it is **authoritative**: the server does a read-only lookup and never creates inventory rows, so an unknown UUID fails the run with `404 source code location not found` instead of silently creating a new location. If omitted, the server matches an existing SCL from the scan metadata (branch and component name matched case-insensitively, every repository-root spelling treated as the same location) and creates one only when nothing matches. |
 | `issue` | No | `false` | Creates or updates GitHub issues from SARIF findings, deduplicated by fingerprint. |
 | `autofix` | No | `false` | Assigns newly created issues to `copilot-swe-agent[bot]`. This is only meaningful when `issue: true`. |
@@ -267,6 +269,19 @@ Produce only an SBOM locally (no SARIF, no upload):
   with:
     sbom-only: 'true'
     upload: 'false'
+    glog-token: ${{ secrets.GLOG_TOKEN }}
+```
+
+Docker-free SCA on runners without a daemon (fetches the glog-sca CLI
+from ghcr.io through the registry API, resolves on the runner):
+
+```yaml
+- name: SCA without docker
+  uses: ./.github/glog-action
+  with:
+    sca-lite: 'true'
+    sca-quality: standard   # draft | standard | full
+    vex: 'true'
     glog-token: ${{ secrets.GLOG_TOKEN }}
 ```
 

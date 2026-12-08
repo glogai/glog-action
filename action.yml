@@ -111,6 +111,14 @@ inputs:
     description: "Skip SARIF and only produce the SBOM (passes --sbom-only to the resolver). Implies sbom=true. Default is false."
     required: false
     default: 'false'
+  sca-lite:
+    description: "Docker-free SCA: fetches the glog-sca CLI from ghcr.io through the registry HTTP API and resolves dependencies on the runner - no docker daemon needed (works on any hosted runner). Implies sbom=true. Produces .glog/sbom.cdx.json + .glog/sbom.gaps.json (and server-side VEX when on-prem-upload/GLOG_TOKEN is set). Default is false."
+    required: false
+    default: 'false'
+  sca-quality:
+    description: "Quality dial for sca-lite: 'draft' (declared deps from manifests only), 'standard' (transitive closure from public registries, default) or 'full' (adds build-tool deep resolution when the toolchain is on the runner)."
+    required: false
+    default: 'standard'
   scl-uuid:
     description: "Source Code Location UUID to bind scan results (SARIF/SBOM) to on the Glog server. If omitted, the server tries to match an existing SCL from the scan metadata and creates one if no match is found."
     required: false
@@ -426,6 +434,12 @@ runs:
         if [ "$INPUT_SBOM_ONLY" = "true" ]; then
           ARGS+=("--sbom-only")
         fi
+        if [ "$INPUT_SCA_LITE" = "true" ]; then
+          ARGS+=("--sca-lite")
+        fi
+        if [ -n "$INPUT_SCA_QUALITY" ]; then
+          ARGS+=("--sca-quality" "$INPUT_SCA_QUALITY")
+        fi
         if [ "$INPUT_VEX" = "true" ]; then
           ARGS+=("--vex")
         fi
@@ -539,6 +553,8 @@ runs:
         INPUT_INVENTORY: ${{ inputs.inventory }}
         INPUT_SBOM: ${{ inputs.sbom }}
         INPUT_SBOM_ONLY: ${{ inputs.sbom-only }}
+        INPUT_SCA_LITE: ${{ inputs.sca-lite }}
+        INPUT_SCA_QUALITY: ${{ inputs.sca-quality }}
         INPUT_VEX: ${{ inputs.vex }}
         INPUT_VEX_REACHABILITY: ${{ inputs.vex-reachability }}
         INPUT_CBOM: ${{ inputs.cbom }}
@@ -606,7 +622,7 @@ runs:
           fi
           if ls "$GLOG_DIR"/*.cdx.json >/dev/null 2>&1; then
             echo "- SBOM: \`$(basename $(ls "$GLOG_DIR"/*.cdx.json | head -n1))\` present"
-          elif [ "$INPUT_SBOM" = "true" ] || [ "$INPUT_SBOM_ONLY" = "true" ]; then
+          elif [ "$INPUT_SBOM" = "true" ] || [ "$INPUT_SBOM_ONLY" = "true" ] || [ "$INPUT_SCA_LITE" = "true" ]; then
             echo "- SBOM: **missing**"
           else
             echo "- SBOM: not requested"
@@ -615,6 +631,9 @@ runs:
             echo "- VEX: \`vex.cdx.json\` present (depscan + reachability; accuracy depends on installed dependencies)"
           elif [ "$INPUT_VEX" = "true" ]; then
             echo "- VEX: **missing**"
+          fi
+          if [ "$INPUT_SCA_LITE" = "true" ]; then
+            echo "- SCA mode: sca-lite, $INPUT_SCA_QUALITY (docker-free, delivered from ghcr.io)"
           fi
           echo "- Server upload: $INPUT_ON_PREM_UPLOAD"
           if [ -f "$GLOG_DIR/glog-ai-remediation-report.md" ]; then
@@ -630,6 +649,8 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_SBOM: ${{ inputs.sbom }}
         INPUT_SBOM_ONLY: ${{ inputs.sbom-only }}
+        INPUT_SCA_LITE: ${{ inputs.sca-lite }}
+        INPUT_SCA_QUALITY: ${{ inputs.sca-quality }}
         INPUT_VEX: ${{ inputs.vex }}
         INPUT_ON_PREM_UPLOAD: ${{ inputs.on-prem-upload }}
         INPUT_REMEDIATE: ${{ inputs.remediate }}

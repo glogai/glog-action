@@ -1,0 +1,60 @@
+# Example Azure Pipelines: SCA scan with glog.
+# Add to your azure-pipelines.yml (template-friendly) and adjust.
+#
+# Microsoft-hosted agents have no docker daemon, so the reliable tier here
+# is --sca-lite: glog.sh (from the public glog-action repo) fetches the
+# glog-sca CLI from ghcr.io through the registry HTTP API and resolves on
+# the agent - no daemon, no image pulls. MS-hosted images (ubuntu-latest /
+# windows-2022 / macOS-14) ship Java, Go, PHP, Ruby, Node - resolution
+# reaches further when the project's toolchain is on the image.
+#
+# SARIF from the full tier is shaped for Azure DevOps via
+# --sarif-format-type AZURE; the code scanning results tab ingests it.
+
+trigger:
+  branches:
+    include: [main]
+pr:
+  branches:
+    include: [main]
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  # glog.sh is the only client entry point; it needs its two siblings
+  # (images.env, sca_cli_fetch.py) next to it. Pin a tag in production.
+  - script: |
+      mkdir -p $(Agent.TempDirectory)/glog
+      for f in glog.sh images.env sca_cli_fetch.py; do
+        curl -fsSL \
+          "https://raw.githubusercontent.com/glogai/glog-action/main/$f" \
+          -o "$(Agent.TempDirectory)/glog/$f"
+      done
+    displayName: Fetch glog.sh
+
+  # Always-green floor job: deterministic SBOM, no containers.
+  # On Windows agents use glog.ps1 instead: -scaLite via
+  #   pwsh glog.ps1 scan -path ... (same flags, camelCase style).
+  - script: |
+      bash $(Agent.TempDirectory)/glog/glog.sh scan \
+        --path $(System.DefaultWorkingDirectory) \
+        --sca-lite --vex \
+        ${GLOG_SERVER:+--api-url "$GLOG_SERVER"}
+    displayName: glog sca-lite SBOM (+VEX)
+    env:
+      GLOG_TOKEN: $(GLOG_TOKEN)
+      GLOG_SERVER: $(GLOG_SERVER)
+
+  - publish: $(System.DefaultWorkingDirectory)/.glog
+    artifact: glog-sca
+    condition: succeededOrFailed()
+    displayName: Publish sbom/findings
+
+  # Full tier: self-hosted agent WITH docker instead of vmImage; drop
+  # --sca-lite and name the stages, e.g.
+  #   bash glog.sh scan --path $(System.DefaultWorkingDirectory) \
+  #     --lang python,javascript,sbom,oss \
+  #     --sarif-format-type AZURE --vex
+  # (the offline contract also works here: GLOG_OFFLINE=1 with baked or
+  #  pre-seeded images when the agent has no outbound registry access)

@@ -1,0 +1,80 @@
+# Example GitLab CI: SCA scan + CycloneDX VEX with glog.
+# Copy into your repo's .gitlab-ci.yml (or include it) and adjust.
+#
+# Two jobs model the quality dial (glog-tools docs/sca-tiered-sca-architecture.md):
+#   sca:standard  docker-free, runs on shared runners: glog.sh fetches the
+#                 glog-sca CLI from ghcr.io through the registry HTTP API
+#                 (no daemon), resolves transitive dependencies from public
+#                 registries, and posts the SBOM to the server-side VEX
+#                 endpoint when GLOG_TOKEN is set. Always available, no
+#                 multi-GB images.
+#   sca:full      deep resolution + SAST + VDB verdicts; needs a runner WITH
+#                 a docker daemon (shared GitLab runners do not give you
+#                 one - use your own). GitLab's own SARIF ingests are
+#                 enabled via --sarif-format-type GITLAB.
+#
+# On a self-hosted runner that has docker, sca:full is the job to run;
+# drop sca:standard or keep it as the always-green floor job.
+
+stages: [sca]
+
+# glog.sh is the only client entry point; it needs its two siblings
+# (images.env, sca_cli_fetch.py) next to it. Pin a tag in production.
+.glog-fetch: &glog-fetch
+  - mkdir -p "$CI_PROJECT_DIR/.glog-bin"
+  - |
+    for f in glog.sh images.env sca_cli_fetch.py; do
+      curl -fsSL \
+        "https://raw.githubusercontent.com/glogai/glog-action/main/$f" \
+        -o "$CI_PROJECT_DIR/.glog-bin/$f"
+    done
+
+sca:standard:
+  stage: sca
+  image: python:3.12-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl >/dev/null
+    - *glog-fetch
+  script:
+    # Server-side VEX (findings come back without the 4.86 GB VDB image):
+    # GLOG_TOKEN and GLOG_SERVER come from masked CI variables; without a
+    # server configured the run stays local and still passes.
+    - |
+      bash "$CI_PROJECT_DIR/.glog-bin/glog.sh" scan \
+        --path "$CI_PROJECT_DIR" \
+        --sca-lite --vex \
+        ${GLOG_SERVER:+--api-url "$GLOG_SERVER"}
+  artifacts:
+    when: always
+    paths:
+      - .glog/sbom.cdx.json
+      - .glog/sbom.gaps.json
+      - .glog/sca-findings.json
+    reports:
+      # SBOM (CycloneDX) report renders in the MR when the feature is
+      # enabled on the project.
+      sbom: .glog/sbom.cdx.json
+
+sca:full:
+  stage: sca
+  # Self-hosted runner with docker; tags must match your registered runner.
+  tags: [glog, docker]
+  before_script:
+    - *glog-fetch
+  script:
+    - |
+      bash "$CI_PROJECT_DIR/.glog-bin/glog.sh" scan \
+        --path "$CI_PROJECT_DIR" \
+        --lang python,javascript,sbom,oss \
+        --sarif-format-type GITLAB \
+        --ignore .venv,node_modules,dist,build \
+        --vex
+  artifacts:
+    when: always
+    paths:
+      - .glog/*.sarif
+      - .glog/sca-findings.json
+      - .glog/sbom.cdx.json
+      - .glog/vex.cdx.json
+    reports:
+      sast: .glog/*.sarif

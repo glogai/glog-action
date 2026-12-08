@@ -93,6 +93,9 @@ Options:
   --inventory               Force the inventory scanner to run (in addition to detected languages)
   --sbom                    Generate a CycloneDX SBOM via resolver (--with-sbom)
   --sbom-only               Skip SARIF, only produce the SBOM (implies --sbom)
+  --sca-lite                docker-free SCA: fetch the glog-sca CLI from ghcr via the
+                            registry API and resolve on the runner (no daemon needed).
+  --sca-quality <lvl>       Quality dial for --sca-lite: draft|standard|full (default standard).
   --cbom                    Generate a CycloneDX CBOM (cryptographic inventory) and upload it.
   --vex                     Generate a VEX with depscan + reachability (implies --sbom).
                             Install dependencies first or most results stay in_triage.
@@ -847,6 +850,8 @@ $withSbom = 'false'
 $sbomOnly = 'false'
 $withVex = 'false'
 $withCbom = 'false'
+$scaLite = 'false'
+$scaQuality = ''
 $sclUuid = ''
 $forceInventory = $false
 $privacyTier = if ($env:PRIVACY_TIER) { $env:PRIVACY_TIER } else { 'full' }
@@ -1009,6 +1014,21 @@ while ($index -lt $scriptArgs.Count) {
             $withSbom = 'true'
             $sbomOnly = 'true'
             $index++
+            continue
+        }
+        '--sca-lite' {
+            $withSbom = 'true'
+            $scaLite = 'true'
+            $index++
+            continue
+        }
+        '--sca-quality' {
+            if ($index + 1 -ge $scriptArgs.Count) { throw 'Missing value for --sca-quality' }
+            $scaQuality = $scriptArgs[$index + 1]
+            if ($scaQuality -notin @('draft', 'standard', 'full')) {
+                throw "Invalid --sca-quality '$scaQuality' (draft|standard|full)"
+            }
+            $index += 2
             continue
         }
         '--sbom-min-grade' {
@@ -1263,6 +1283,61 @@ try {
                     $scanPath = New-ScopedFilesDir -ProjectDir $projectPath -InputFiles @($files)
                     $tempScanDir = $scanPath
                     Write-Output "Scoped scan directory: $scanPath"
+                }
+
+                # The docker-free path (mirror of glog.sh run_sca_lite): the
+                # glog-sca CLI ships as a ghcr image, fetched here through the
+                # registry HTTP API and run with the runner's own python - no
+                # docker daemon needed. Resolution stays on the runner; only
+                # the SBOM travels to the server for VEX when a token exists.
+                if ($scaLite -eq 'true') {
+                    $python = Get-Command python3 -ErrorAction SilentlyContinue
+                    if (-not $python) { $python = Get-Command python -ErrorAction SilentlyContinue }
+                    if (-not $python) {
+                        [Console]::Error.WriteLine('ERROR: --sca-lite needs python3 (or python) on PATH; it is the engine.')
+                        exit 3
+                    }
+                    $quality = if ($scaQuality) { $scaQuality } else { 'standard' }
+                    $stage = if ($env:GLOG_IMAGE_SCACLI) { $env:GLOG_IMAGE_SCACLI } else { Get-ScanImage 'GLOG_SCAN_IMAGE_SCACLI_SCACLI' }
+                    $cliDir = if ($env:GLOG_SCA_CLI_DIR) { $env:GLOG_SCA_CLI_DIR } else { Join-Path ([System.IO.Path]::GetTempPath()) "glog-sca-cli-$stage" }
+                    if (-not (Test-Path -LiteralPath (Join-Path $cliDir 'glog_sca.py'))) {
+                        if ($env:GLOG_OFFLINE -eq '1') {
+                            [Console]::Error.WriteLine('ERROR: --sca-lite offline needs a pre-seeded GLOG_SCA_CLI_DIR.')
+                            exit 3
+                        }
+                        & $python.Source (Join-Path -Path $PSScriptRoot -ChildPath 'sca_cli_fetch.py') `
+                            --repo "glogai/$stage" --tag latest --dest $cliDir
+                        if ($LASTEXITCODE -ne 0) {
+                            [Console]::Error.WriteLine("ERROR: the glog-sca CLI could not be fetched from ghcr.io. Point GLOG_SCA_CLI_DIR at a pre-fetched copy, or drop --sca-lite.")
+                            exit 3
+                        }
+                    }
+                    $liteGlogDir = Join-Path -Path $scanPath -ChildPath '.glog'
+                    New-Item -ItemType Directory -Path $liteGlogDir -Force | Out-Null
+                    $cliArgs = @((Join-Path $cliDir 'glog_sca.py'), 'scan', '--src', $scanPath,
+                                 '--quality', $quality,
+                                 '--out', (Join-Path $liteGlogDir 'sbom.cdx.json'),
+                                 '--gaps-out', (Join-Path $liteGlogDir 'sbom.gaps.json'))
+                    $liteApi = $apiUrl
+                    if (-not $liteApi -and $client) { $liteApi = Get-ResolverServerUrl -Client $client -EnvironmentName $environmentName }
+                    if ($withVex -eq 'true' -or $resolverUpload -eq 'true') {
+                        if ($liteApi -and $glogToken) {
+                            $cliArgs += @('--server', $liteApi, '--token', $glogToken,
+                                          '--findings-out', (Join-Path $liteGlogDir 'sca-findings.json'))
+                        } else {
+                            [Console]::Error.WriteLine('WARNING: --vex without GLOG_TOKEN / --api-url: the SBOM stays local.')
+                        }
+                    }
+                    if ($withCbom -eq 'true') {
+                        [Console]::Error.WriteLine('WARNING: --cbom needs the container stages (docker); skipped by --sca-lite.')
+                    }
+                    Write-Output "SCA (sca-lite): glog-sca $quality from ghcr.io/glogai/$stage"
+                    & $python.Source @cliArgs
+                    $liteRc = if ($LASTEXITCODE -eq 0) { 0 } else { 3 }
+                    if ($liteRc -ne 0) { exit $liteRc }
+                    Write-Output "SCA (sca-lite): SBOM -> (Join-Path $liteGlogDir 'sbom.cdx.json') (gaps: .glog/sbom.gaps.json)"
+                    if ($tempScanDir) { Persist-ScopedScanArtifacts -ScanDir $scanPath -ProjectDir $projectPath }
+                    exit 0
                 }
 
                 if ($languages.Count -eq 0) {

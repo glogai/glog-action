@@ -1,0 +1,42 @@
+# Example Bitbucket Pipelines: SCA scan with glog.
+# Copy the `pipelines` block into your bitbucket-pipelines.yml.
+#
+# Pipelines containers have NO docker daemon, so the image-based scanner
+# stages cannot run here at all - this is the exact platform --sca-lite was
+# built for: glog.sh fetches the glog-sca CLI from ghcr.io through the
+# registry HTTP API (no docker needed) and resolves on the runner.
+#   draft:    declared deps from manifests (--sca-quality draft)
+#   standard: transitive closure from public registries (default)
+#   VEX:      server-side via glog-server when GLOG_TOKEN is set
+# For the full tier (deep resolution, SAST, CBOM) use a self-hosted runner
+# WITH docker and drop --sca-lite:
+# https://support.atlassian.com/bitbucket-cloud/docs/set-up-and-run-runners/
+
+image: python:3.12-slim
+
+pipelines:
+  default:
+    - step:
+        name: glog sca-lite (standard)
+        script:
+          - apt-get update -qq && apt-get install -y -qq curl >/dev/null
+          # glog.sh is the only client entry point; it needs its two siblings
+          # (images.env, sca_cli_fetch.py) next to it. Pin a tag in production.
+          - mkdir -p .glog-bin
+          - |
+            for f in glog.sh images.env sca_cli_fetch.py; do
+              curl -fsSL \
+                "https://raw.githubusercontent.com/glogai/glog-action/main/$f" \
+                -o ".glog-bin/$f"
+            done
+          - |
+            bash .glog-bin/glog.sh scan \
+              --path "$BITBUCKET_CLONE_DIR" \
+              --sca-lite --vex \
+              ${GLOG_SERVER:+--api-url "$GLOG_SERVER"}
+        artifacts:
+          - .glog/**
+        # GLOG_TOKEN (+ optional GLOG_SERVER) as repo variables sends the
+        # SBOM to the server for VEX; without them the SBOM stays local and
+        # the step still passes. On a custom image with your build tools
+        # (mvn/go/composer/dotnet...) resolution reaches further.
