@@ -275,6 +275,18 @@ also required with `GLOG_OFFLINE=1`), `GLOG_IMAGE_SCACLI` (image tag),
 private package; the pull is anonymous otherwise, and `GITHUB_TOKEN` is
 used as a fallback when present).
 
+The CLI is fetched from `ghcr.io/glogai/glog-scan-scacli-<tag>` (default tag
+`glog-scan-scacli-4df5` from `images.env`) through the registry HTTP API
+(`sca_cli_fetch.py`). If the package is **private or internal**, the
+anonymous pull fails with `registry refused the pull token (HTTP 401)`.
+Remedies, any one of:
+
+- `GLOG_GHCR_TOKEN` - a PAT with `read:packages` (user name from
+  `GLOG_GHCR_USER`, default `glog-ci`);
+- `GITHUB_TOKEN` - picked up automatically when present in the environment;
+- air-gapped runners: `GLOG_SCA_CLI_DIR` pointing at a pre-seeded CLI copy
+  plus `GLOG_OFFLINE=1` (offline mode requires the pre-seeded directory).
+
 Example:
 
 ```bash
