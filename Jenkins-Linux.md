@@ -361,7 +361,19 @@ The scan did not produce `$TARGET_DIR/.glog/glog-scan.sarif`. Check:
 
 ### `permission denied while trying to connect to the Docker daemon socket`
 
-The Jenkins user does not have Docker access yet. Apply the Docker group setup above and restart Jenkins.
+The Jenkins user does not have Docker access yet. Apply the Docker group
+setup above and restart Jenkins - or, if the agent must not have docker at
+all, use the daemon-free path below.
+
+### The agent cannot be given docker at all
+
+Use the docker-free SCA path: `bash glog.sh scan --path "$WORKSPACE" --sca-lite`
+fetches the glog-sca CLI from ghcr.io through the registry HTTP API and
+resolves with the agent's own `python3` - no daemon, no scanner images. It
+produces `.glog/sbom.cdx.json` (+ `.glog/sbom.gaps.json`); `--vex` with a
+token adds server-side findings. Archive `.glog/**` the same way as SARIF.
+SAST/CBOM stages still need docker - run those jobs on a docker-capable
+agent.
 
 ### Empty `--client`, `--env`, or `--glogtoken`
 

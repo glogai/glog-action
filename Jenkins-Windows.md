@@ -446,6 +446,10 @@ The scan did not produce `%TARGET_DIR%\.glog\glog-scan.sarif`. Check:
 
 The Jenkins Windows account cannot talk to Docker yet. Fix Docker access for the Jenkins service account before troubleshooting the scan script itself.
 
+### The agent cannot be given docker at all
+
+Use the docker-free SCA path: `call "%GLOG_ACTION_DIR%\glog.cmd" scan --path "%TARGET_DIR%" --sca-lite` fetches the glog-sca CLI from ghcr.io through the registry HTTP API and resolves with Python on the agent (needs `python3` or `python` on PATH) - no daemon, no scanner images. It produces `.glog\sbom.cdx.json` (+ `sbom.gaps.json`); `--vex` with a token adds server-side findings. Archive `.glog\*` the same way as SARIF. SAST/CBOM stages still need docker - run those jobs on a docker-capable agent.
+
 ### `GLOG_CLIENT`, `GLOG_ENV`, or `GLOG_TOKEN` are empty
 
 Set them in Jenkins as environment variables or credentials bindings. Do not expect them to be inherited from a user login session automatically.
