@@ -374,6 +374,13 @@ Options:
   --sca-lite                docker-free SCA: fetch the glog-sca CLI from ghcr via the
                             registry API and resolve on the runner (no daemon needed).
   --sca-quality <lvl>       Quality dial for --sca-lite: draft|standard|full (default standard).
+  --sca-frozen              Reproducible --sca-lite runs: resolve only from the recorded
+                            glog-sca lock file ($proj/.glog-sca.lock, override GLOG_SCA_LOCK);
+                            no network, lock misses become honest gaps.
+  --sca-lock-update         Record the registry responses of this --sca-lite run into the
+                            glog-sca lock file so later --sca-frozen runs replay them.
+  --fail-on <sev>           Exit 4 when server-side findings (--vex) reach this severity:
+                            low|medium|high|critical.
   --cbom                    Generate a CycloneDX CBOM (cryptographic inventory) and upload it.
   --sbom-min-grade <A-F>    Fail (exit 3) when the SBOM quality grade is worse than this (implies --sbom).
   --vex                     Generate a VEX with depscan + reachability (implies --sbom).
@@ -815,7 +822,15 @@ run_sca_lite() {
     echo "WARNING: --cbom needs the container stages (docker); skipped by --sca-lite." >&2
   fi
   echo "SCA (sca-lite): glog-sca ${quality} from ghcr.io/glogai/${stage}"
-  python3 "$cli_dir/glog_sca.py" "${args[@]}" || return 3
+  local lockfile="${GLOG_SCA_LOCK:-$proj/.glog-sca.lock}"
+  if [[ "${SCA_FROZEN:-false}" == "true" ]]; then args+=(--lock-in "$lockfile" --frozen); fi
+  if [[ "${SCA_LOCK_UPDATE:-false}" == "true" ]]; then args+=(--lock-out "$lockfile"); fi
+  if [[ -n "${GLOG_FAIL_ON:-}" ]]; then args+=(--fail-on "${GLOG_FAIL_ON,,}"); fi
+  local rc=0
+  python3 "$cli_dir/glog_sca.py" "${args[@]}" || rc=$?
+  # exit 4 is the --fail-on verdict: it must reach the CI step verbatim.
+  if (( rc >= 4 )); then return "$rc"; fi
+  if (( rc )); then return 3; fi
   echo "SCA (sca-lite): SBOM -> $proj/.glog/sbom.cdx.json (gaps: .glog/sbom.gaps.json)"
   return 0
 }
@@ -1035,6 +1050,8 @@ WITH_SBOM=false
 WITH_VEX=false
 WITH_CBOM=false
 SCA_LITE=false
+SCA_FROZEN=false
+SCA_LOCK_UPDATE=false
 SBOM_GATE_FAILED=false
 SBOM_ONLY=false
 SCL_UUID=""
@@ -1157,6 +1174,9 @@ while [[ $# -gt 0 ]]; do
     --sbom-only) SBOM_ONLY=true; WITH_SBOM=true; shift ;;
     --sca-lite) SCA_LITE=true; WITH_SBOM=true; shift ;;
     --sca-quality) GLOG_SCA_QUALITY="$2"; shift 2 ;;
+    --sca-frozen) SCA_FROZEN=true; shift ;;
+    --sca-lock-update) SCA_LOCK_UPDATE=true; shift ;;
+    --fail-on) GLOG_FAIL_ON="$2"; shift 2 ;;
     --scl-uuid) SCL_UUID="$2"; shift 2 ;;
     --privacy-tier) PRIVACY_TIER="$2"; shift 2 ;;
     --mock-resolver) MOCK_RESOLVER=true; shift ;;

@@ -201,6 +201,18 @@ print("glog-sca: 1 components (standard) ->", out)
 """
 
 
+RECORDING_STUB = STUB_CLI + """
+import os as _os
+_argv_path = _os.environ.get("STUB_ARGV")
+if _argv_path:
+    with open(_argv_path, "w") as _fh:
+        _fh.write("\\0".join(sys.argv[1:]))
+_rc = int(_os.environ.get("STUB_RC", "0"))
+if _rc:
+    sys.exit(_rc)
+"""
+
+
 class ScaLiteFlowTests(unittest.TestCase):
     """--sca-lite on a PATH without docker: the daemon is not needed."""
 
@@ -263,6 +275,61 @@ class ScaLiteFlowTests(unittest.TestCase):
         result = self.run_scan("--vex")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("without GLOG_TOKEN", result.stderr)
+
+
+class LockAndGateTests(unittest.TestCase):
+    """Composition, not inheritance: the flow tests must not re-run here."""
+
+    def setUp(self):
+        ScaLiteFlowTests.setUp(self)
+        (self.cli / "glog_sca.py").write_text(RECORDING_STUB)
+        self.argv_file = self.root / "stub-argv"
+
+    def tearDown(self):
+        ScaLiteFlowTests.tearDown(self)
+
+    def run_scan(self, *extra, env=None):
+        merged = dict(env or {})
+        merged["STUB_ARGV"] = str(self.argv_file)
+        return ScaLiteFlowTests.run_scan(self, *extra, env=merged)
+    """--sca-frozen / --sca-lock-update / --fail-on are argument plumbing:
+    they must reach the fetched CLI verbatim, and exit 4 (the gate verdict)
+    must reach the CI step without being flattened to 3."""
+
+    def _argv(self, result):
+        self.assertTrue(self.argv_file.exists(),
+                        f"stub never ran: {result.stdout}{result.stderr}")
+        return self.argv_file.read_text().split("\0")
+
+    def test_frozen_and_lock_update_reach_the_cli(self):
+        result = self.run_scan("--sca-frozen", "--sca-lock-update")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = self._argv(result)
+        self.assertIn("--frozen", argv)
+        lock = str(self.project / ".glog-sca.lock")
+        self.assertEqual(argv[argv.index("--lock-in") + 1], lock)
+        self.assertEqual(argv[argv.index("--lock-out") + 1], lock)
+
+    def test_lock_location_honours_the_environment(self):
+        result = self.run_scan("--sca-frozen", env={"GLOG_SCA_LOCK": "/prebaked/lock.json"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = self._argv(result)
+        self.assertEqual(argv[argv.index("--lock-in") + 1], "/prebaked/lock.json")
+
+    def test_fail_on_value_is_passed_through(self):
+        result = self.run_scan("--fail-on", "high")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = self._argv(result)
+        self.assertEqual(argv[argv.index("--fail-on") + 1], "high")
+
+    def test_gate_exit_4_survives_the_driver(self):
+        result = self.run_scan(env={"STUB_RC": "4"})
+        self.assertEqual(result.returncode, 4,
+                         f"gate verdict was flattened: {result.stdout[-300:]}")
+
+    def test_generic_cli_failure_stays_exit_3(self):
+        result = self.run_scan(env={"STUB_RC": "1"})
+        self.assertEqual(result.returncode, 3)
 
 
 if __name__ == "__main__":

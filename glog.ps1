@@ -96,6 +96,13 @@ Options:
   --sca-lite                docker-free SCA: fetch the glog-sca CLI from ghcr via the
                             registry API and resolve on the runner (no daemon needed).
   --sca-quality <lvl>       Quality dial for --sca-lite: draft|standard|full (default standard).
+  --sca-frozen              Reproducible --sca-lite runs: resolve only from the recorded
+                            glog-sca lock file ($proj/.glog-sca.lock, override GLOG_SCA_LOCK);
+                            no network, lock misses become honest gaps.
+  --sca-lock-update         Record the registry responses of this --sca-lite run into the
+                            glog-sca lock file so later --sca-frozen runs replay them.
+  --fail-on <sev>           Exit 4 when server-side findings (--vex) reach this severity:
+                            low|medium|high|critical.
   --cbom                    Generate a CycloneDX CBOM (cryptographic inventory) and upload it.
   --vex                     Generate a VEX with depscan + reachability (implies --sbom).
                             Install dependencies first or most results stay in_triage.
@@ -852,6 +859,9 @@ $withVex = 'false'
 $withCbom = 'false'
 $scaLite = 'false'
 $scaQuality = ''
+$scaFrozen = 'false'
+$scaLockUpdate = 'false'
+$failOnSeverity = ''
 $sclUuid = ''
 $forceInventory = $false
 $privacyTier = if ($env:PRIVACY_TIER) { $env:PRIVACY_TIER } else { 'full' }
@@ -1027,6 +1037,25 @@ while ($index -lt $scriptArgs.Count) {
             $scaQuality = $scriptArgs[$index + 1]
             if ($scaQuality -notin @('draft', 'standard', 'full')) {
                 throw "Invalid --sca-quality '$scaQuality' (draft|standard|full)"
+            }
+            $index += 2
+            continue
+        }
+        '--sca-frozen' {
+            $scaFrozen = 'true'
+            $index++
+            continue
+        }
+        '--sca-lock-update' {
+            $scaLockUpdate = 'true'
+            $index++
+            continue
+        }
+        '--fail-on' {
+            if ($index + 1 -ge $scriptArgs.Count) { throw 'Missing value for --fail-on' }
+            $failOnSeverity = $scriptArgs[$index + 1].ToLowerInvariant()
+            if ($failOnSeverity -notin @('low', 'medium', 'high', 'critical')) {
+                throw "Invalid --fail-on '$($scriptArgs[$index + 1])' (low|medium|high|critical)"
             }
             $index += 2
             continue
@@ -1331,9 +1360,15 @@ try {
                     if ($withCbom -eq 'true') {
                         [Console]::Error.WriteLine('WARNING: --cbom needs the container stages (docker); skipped by --sca-lite.')
                     }
+                    $liteProject = Split-Path -Parent $liteGlogDir
+                    $scaLockPath = if ($env:GLOG_SCA_LOCK) { $env:GLOG_SCA_LOCK } else { Join-Path $liteProject '.glog-sca.lock' }
+                    if ($scaFrozen -eq 'true') { $cliArgs += @('--lock-in', $scaLockPath, '--frozen') }
+                    if ($scaLockUpdate -eq 'true') { $cliArgs += @('--lock-out', $scaLockPath) }
+                    if ($failOnSeverity) { $cliArgs += @('--fail-on', $failOnSeverity) }
                     Write-Output "SCA (sca-lite): glog-sca $quality from ghcr.io/glogai/$stage"
                     & $python.Source @cliArgs
-                    $liteRc = if ($LASTEXITCODE -eq 0) { 0 } else { 3 }
+                    # exit 4 is the --fail-on verdict: it must reach the CI step verbatim.
+                    $liteRc = if ($LASTEXITCODE -eq 0) { 0 } elseif ($LASTEXITCODE -ge 4) { $LASTEXITCODE } else { 3 }
                     if ($liteRc -ne 0) { exit $liteRc }
                     Write-Output "SCA (sca-lite): SBOM -> (Join-Path $liteGlogDir 'sbom.cdx.json') (gaps: .glog/sbom.gaps.json)"
                     if ($tempScanDir) { Persist-ScopedScanArtifacts -ScanDir $scanPath -ProjectDir $projectPath }
