@@ -4,7 +4,9 @@
 The --sca-lite path of glog.sh: runners with no docker daemon (Bitbucket
 Pipelines, disk-tight hosted agents) still get everything from ghcr.io -
 this pulls the glog-scan-scacli image through the OCI distribution HTTP
-API (anonymous pull token, manifest, blobs) and unpacks its /glog-sca-cli
+API (pull token -> manifest -> blobs; anonymously for public packages,
+with GLOG_GHCR_TOKEN/GITHUB_TOKEN basic auth for private ones, exactly
+like the docker login the action performs) and unpacks its /glog-sca-cli
 directory, which the runner then executes with its own python3. Same
 registry, same images.env tag, same delivery route as every other stage;
 only the puller is not docker.
@@ -16,11 +18,14 @@ or a hostile layer cannot write outside the target directory.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -35,11 +40,25 @@ _MAX_LAYER_BYTES = 64 * 1024 * 1024
 _PREFIX = "glog-sca-cli/"
 
 
+def _pull_basic_auth() -> str | None:
+    """Basic header for the token exchange, mirroring the docker login the
+    action performs for private/internal packages: GLOG_GHCR_TOKEN is the
+    explicit knob (PAT with read:packages), GITHUB_TOKEN the CI fallback."""
+    token = os.environ.get("GLOG_GHCR_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    if not token:
+        return None
+    user = os.environ.get("GLOG_GHCR_USER") or "glog-ci"
+    raw = f"{user}:{token}".encode()
+    return "Basic " + base64.b64encode(raw).decode()
+
+
 def _get(url: str, token: str | None = None, accept: str | None = None,
-         timeout: float = 60.0) -> bytes:
+         timeout: float = 60.0, basic: str | None = None) -> bytes:
     req = urllib.request.Request(url)
     if token:
         req.add_header("Authorization", f"Bearer {token}")
+    elif basic:
+        req.add_header("Authorization", basic)
     if accept:
         req.add_header("Accept", accept)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -82,9 +101,22 @@ def _safe_member(member: tarfile.TarInfo) -> Path | None:
 
 
 def fetch(registry: str, repo: str, tag: str, dest: Path) -> int:
-    token = json.loads(_get(
-        f"{registry}/token?service={urllib.parse.urlparse(registry).hostname}"
-        f"&scope=repository:{repo}:pull"))["token"]
+    basic = _pull_basic_auth()
+    token_url = (f"{registry}/token?service={urllib.parse.urlparse(registry).hostname}"
+                 f"&scope=repository:{repo}:pull")
+    try:
+        # Anonymous first: a stray token (a workflow GITHUB_TOKEN without
+        # packages:read) must not turn a public pull into a 401.
+        try:
+            token = json.loads(_get(token_url))["token"]
+        except urllib.error.HTTPError:
+            if not basic:
+                raise
+            token = json.loads(_get(token_url, basic=basic))["token"]
+    except urllib.error.HTTPError as exc:
+        hint = "" if basic else \
+            " - the package may be private; set GLOG_GHCR_TOKEN to a PAT with read:packages"
+        raise RuntimeError(f"registry refused the pull token (HTTP {exc.code}){hint}") from exc
     manifest = _image_manifest(registry, repo, tag, token)
     layers = manifest.get("layers") or []
     if not layers:

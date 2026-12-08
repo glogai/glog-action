@@ -785,7 +785,8 @@ run_sca_lite() {
     if ! python3 "$ACTION_DIR/sca_cli_fetch.py" --repo "glogai/${stage}" \
         --tag latest --dest "$cli_dir"; then
       echo "ERROR: the glog-sca CLI could not be fetched from ghcr.io." >&2
-      echo "       Point GLOG_SCA_CLI_DIR at a pre-fetched copy, or drop --sca-lite." >&2
+      echo "       Point GLOG_SCA_CLI_DIR at a pre-fetched copy, set GLOG_GHCR_TOKEN" >&2
+      echo "       (PAT with read:packages) for a private package, or drop --sca-lite." >&2
       return 3
     fi
   fi

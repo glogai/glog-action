@@ -1308,7 +1308,7 @@ try {
                         & $python.Source (Join-Path -Path $PSScriptRoot -ChildPath 'sca_cli_fetch.py') `
                             --repo "glogai/$stage" --tag latest --dest $cliDir
                         if ($LASTEXITCODE -ne 0) {
-                            [Console]::Error.WriteLine("ERROR: the glog-sca CLI could not be fetched from ghcr.io. Point GLOG_SCA_CLI_DIR at a pre-fetched copy, or drop --sca-lite.")
+                            [Console]::Error.WriteLine("ERROR: the glog-sca CLI could not be fetched from ghcr.io. Point GLOG_SCA_CLI_DIR at a pre-fetched copy, set GLOG_GHCR_TOKEN (PAT with read:packages) for a private package, or drop --sca-lite.")
                             exit 3
                         }
                     }
