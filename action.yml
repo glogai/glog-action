@@ -543,6 +543,10 @@ runs:
         GLOG_VDB_CACHE: ${{ inputs.vdb-cache }}
         VDB_AGE_HOURS: ${{ inputs.vdb-age-hours }}
         GLOG_TOKEN: ${{ inputs.glog-token }}
+        # sca_cli_fetch uses this as the fallback credential for the ghcr
+        # pull of the glog-sca CLI; GitHub does not expose GITHUB_TOKEN to
+        # step processes unless it is passed explicitly.
+        GITHUB_TOKEN: ${{ inputs.github-token != '' && inputs.github-token || github.token }}
         GLOG_COMPONENT: ${{ github.event.repository.name }}
         GLOG_BRANCH: ${{ github.head_ref != '' && github.head_ref || github.ref_name }}
         # Action inputs are read through the environment so GitHub expression
