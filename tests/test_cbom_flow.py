@@ -50,7 +50,7 @@ class GlogShCbomFlowTests(unittest.TestCase):
         # about which image runs, not about what cdxgen puts in it.
         (self.project / ".glog").mkdir()
         (self.project / ".glog" / "sbom.cdx.json").write_text(
-            '{"bomFormat":"CycloneDX","components":[]}\n')
+            '{"bomFormat":"CycloneDX","components":[{"type":"library","name":"x","version":"1.0","purl":"pkg:npm/x@1.0"}]}\n')
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
