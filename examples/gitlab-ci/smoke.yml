@@ -1,0 +1,37 @@
+# Minimal SCA smoke for GitLab CI: proves the sca-lite path works on a real
+# shared runner with NO secrets and NO docker - glog.sh and the glog-sca CLI
+# are both fetched anonymously (ghcr package must be Public).
+# Copy into .gitlab-ci.yml (or include: it) and push a branch that has any
+# manifest (package.json / requirements.txt / pom.xml / go.mod).
+
+stages: [sca]
+
+sca-smoke:
+  stage: sca
+  image: python:3.12-slim
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq curl >/dev/null
+    - mkdir -p .glog-bin
+    - |
+      for f in glog.sh images.env sca_cli_fetch.py; do
+        curl -fsSL \
+          "https://raw.githubusercontent.com/glogai/glog-action/v1/$f" \
+          -o ".glog-bin/$f"
+      done
+  script:
+    - bash .glog-bin/glog.sh scan --path "$CI_PROJECT_DIR" --sca-lite
+    # A smoke that cannot fail is not a smoke: demand a real SBOM.
+    - test -s .glog/sbom.cdx.json
+    - |
+      python3 - <<'EOF'
+      import json, sys
+      bom = json.load(open(".glog/sbom.cdx.json"))
+      n = len(bom.get("components", []))
+      print(f"smoke: {n} components")
+      sys.exit(0 if n else "smoke: SBOM has no components")
+      EOF
+  artifacts:
+    when: always
+    paths:
+      - .glog/sbom.cdx.json
+      - .glog/sbom.gaps.json
