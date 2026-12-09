@@ -227,6 +227,15 @@ submits only path-to-SHA256 manifests. Package contents never leave CI. Single-a
 flags remain available when a specific artifact must be tested. Details: [Supply-chain
 security architecture](../glog-server/docs/docs/software-security/architecture/supply-chain-security.md).
 
+### CI platform smoke tests
+
+`examples/{gitlab-ci,azure-pipelines,bitbucket-pipelines}/smoke.yml` are
+minimal, secret-free pipelines for the docker-free `--sca-lite` path on each
+provider's real infrastructure: they fetch `glog.sh` (pinned to `@v1`) and
+the glog-sca CLI from ghcr.io **anonymously**, scan the repo, and fail unless
+`.glog/sbom.cdx.json` contains components. Use them to verify a platform (or
+a ghcr package-visibility change) in one pipeline run.
+
 
 
 ### Inventory & SBOM examples

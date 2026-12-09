@@ -1,0 +1,43 @@
+# Minimal SCA smoke for Azure Pipelines: proves the sca-lite path works on a
+# real Microsoft-hosted agent with NO secrets and NO docker daemon - glog.sh
+# and the glog-sca CLI are both fetched anonymously (ghcr package must be
+# Public). Add to azure-pipelines.yml (or import as a template) and run on a
+# branch that has any manifest (package.json / requirements.txt / pom.xml).
+
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - script: |
+      mkdir -p $(Agent.TempDirectory)/glog
+      for f in glog.sh images.env sca_cli_fetch.py; do
+        curl -fsSL \
+          "https://raw.githubusercontent.com/glogai/glog-action/v1/$f" \
+          -o "$(Agent.TempDirectory)/glog/$f"
+      done
+    displayName: Fetch glog.sh (anonymous)
+
+  - script: |
+      set -e
+      bash $(Agent.TempDirectory)/glog/glog.sh scan \
+        --path $(System.DefaultWorkingDirectory) --sca-lite
+      # A smoke that cannot fail is not a smoke: demand a real SBOM.
+      test -s $(System.DefaultWorkingDirectory)/.glog/sbom.cdx.json
+      python3 - <<'EOF'
+      import json, sys, os
+      path = os.path.join(os.environ["System.DefaultWorkingDirectory"],
+                          ".glog", "sbom.cdx.json")
+      bom = json.load(open(path))
+      n = len(bom.get("components", []))
+      print(f"smoke: {n} components")
+      sys.exit(0 if n else "smoke: SBOM has no components")
+      EOF
+    displayName: glog sca-lite SBOM (anonymous ghcr fetch)
+
+  - publish: $(System.DefaultWorkingDirectory)/.glog
+    artifact: glog-sca-smoke
+    condition: succeededOrFailed()
+    displayName: Publish SBOM
