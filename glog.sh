@@ -475,7 +475,14 @@ verify_scan_artifacts() {
   fi
 
   if [[ "$WITH_SBOM" == "true" ]]; then
-    if compgen -G "$glog_dir/*.cdx.json" > /dev/null; then
+    # The SBOM claim is sbom.cdx.json specifically, and it must carry
+    # components: a CBOM alone (or an empty SBOM from a failed cdxgen pass)
+    # is not an SBOM, and calling it OK is how a silently broken SCA tier
+    # ships.
+    if [[ -s "$glog_dir/sbom.cdx.json" ]] && command -v python3 > /dev/null 2>&1 \
+        && python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("components") else 1)' "$glog_dir/sbom.cdx.json" 2>/dev/null; then
+      echo "  SBOM: OK ($(ls "$glog_dir"/*.cdx.json | tr '\n' ' '))"
+    elif [[ -s "$glog_dir/sbom.cdx.json" ]] && ! command -v python3 > /dev/null 2>&1; then
       echo "  SBOM: OK ($(ls "$glog_dir"/*.cdx.json | tr '\n' ' '))"
     else
       echo "Glog: SBOM results are missing." >&2

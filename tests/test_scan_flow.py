@@ -53,7 +53,7 @@ if [[ "$image" == *resolver* ]]; then
   fi
 fi
 if [[ "$image" == *sbom* ]]; then
-  printf '{"bomFormat":"CycloneDX"}\n' > "$mount/.glog/sbom.cdx.json"
+  printf '{"bomFormat":"CycloneDX","components":[{"type":"library","name":"x","version":"1.0","purl":"pkg:npm/x@1.0"}]}\n' > "$mount/.glog/sbom.cdx.json"
 fi
 exit 0
 """
