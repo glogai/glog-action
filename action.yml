@@ -231,6 +231,10 @@ inputs:
     description: "Cap on the findings handed to the fix agent per run, highest severity first. Empty means no cap."
     required: false
     default: ''
+  remediate-deps:
+    description: "Also fix vulnerable dependencies: the dependency scan runs if needed and upgrades are verified per finding (build/proof gate) and applied to manifests. Writes .glog/glog-deps-remediation.* and leaves the edits for the caller's commit/PR step. Implies remediate. Default is false."
+    required: false
+    default: 'false'
   remediate-require-verified:
     description: "Accept a fix only when the project's own build/test/lint ran and passed. Default is false."
     required: false
@@ -551,12 +555,13 @@ runs:
           fi
         fi
 
-        if [ "$INPUT_REMEDIATE" = "true" ] || [ "$INPUT_REMEDIATE_DRY_RUN" = "true" ]; then
+        if [ "$INPUT_REMEDIATE" = "true" ] || [ "$INPUT_REMEDIATE_DRY_RUN" = "true" ] || [ "$INPUT_REMEDIATE_DEPS" = "true" ]; then
           ARGS+=("--remediation-mode" "${INPUT_REMEDIATION_MODE:-patch}")
           [ "$INPUT_REMEDIATE_DRY_RUN" = "true" ] && ARGS+=("--remediate-dry-run")
           [ -n "$INPUT_REMEDIATE_MIN_SEVERITY" ] && ARGS+=("--remediate-min-severity" "$INPUT_REMEDIATE_MIN_SEVERITY")
           [ -n "$INPUT_REMEDIATE_MAX_FINDINGS" ] && ARGS+=("--remediate-max-findings" "$INPUT_REMEDIATE_MAX_FINDINGS")
           [ "$INPUT_REMEDIATE_REQUIRE_VERIFIED" = "true" ] && ARGS+=("--require-verified")
+          [ "$INPUT_REMEDIATE_DEPS" = "true" ] && ARGS+=("--remediate-deps")
         fi
 
         "${CMD[@]}" "${ARGS[@]}"
@@ -621,6 +626,7 @@ runs:
         INPUT_REMEDIATE_DRY_RUN: ${{ inputs.remediate-dry-run }}
         INPUT_REMEDIATE_MIN_SEVERITY: ${{ inputs.remediate-min-severity }}
         INPUT_REMEDIATE_MAX_FINDINGS: ${{ inputs.remediate-max-findings }}
+        INPUT_REMEDIATE_DEPS: ${{ inputs.remediate-deps }}
         INPUT_REMEDIATE_REQUIRE_VERIFIED: ${{ inputs.remediate-require-verified }}
         # Bulk remediation / profiling knobs. Empty values fall back to the
         # defaults inside glog.sh (bulk on, batch 20, linger 750ms, 8 in flight).

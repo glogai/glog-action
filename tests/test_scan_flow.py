@@ -55,6 +55,13 @@ fi
 if [[ "$image" == *sbom* ]]; then
   printf '{"bomFormat":"CycloneDX","components":[{"type":"library","name":"x","version":"1.0","purl":"pkg:npm/x@1.0"}]}\n' > "$mount/.glog/sbom.cdx.json"
 fi
+if [[ "$image" == *oss* && -n "${STUB_OSS_SIDECAR:-}" ]]; then
+  printf '{"schema":"glog-sca-findings/v1","findings":[{"index":0,"id":"GHSA-x","cve":"CVE-2019-10744","ecosystem":"npm","name":"lodash","version":"4.17.10","purl":"pkg:npm/lodash@4.17.10","scope":"required","severity":"critical","fixed_versions":["4.17.21"],"recommendation":"Upgrade lodash to 4.17.21","reach_state":"unknown"}]}\n' > "$mount/.glog/sca-findings.json"
+fi
+if [[ "$image" == *deps-remediation* ]]; then
+  printf '{"schema":"glog-deps-remediation/v1","mode":"local","counts":{"targets":1,"accepted":1},"targets":[{"target":"t1","status":"verified","components":["npm/express@4.16.1->4.19.2"],"writable_paths":["package.json"]}]}\n' > "$mount/.glog/glog-deps-remediation.json"
+  printf -- '--- a/package.json\n+++ b/package.json\n@@\n-    "express": "4.16.1"\n+    "express": "4.19.2"\n' > "$mount/.glog/glog-deps-remediation.patch"
+fi
 exit 0
 """
 

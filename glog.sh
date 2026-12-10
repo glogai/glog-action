@@ -347,6 +347,65 @@ run_remediation() {
   echo "AI remediation report: $path/.glog/glog-ai-remediation-report.md"
 }
 
+# Post-code dependency (SCA) remediation: verifies and applies library
+# upgrades through the per-finding proof gate (manifests + lockfiles only;
+# the image never touches source code). Consumes the oss stage's
+# .glog/sca-findings.json sidecar and writes .glog/glog-deps-remediation.*.
+run_deps_remediation() {
+  local path="$1" registry="$2"
+  local image_name="${GLOG_SCAN_IMAGE_DEPS_REMEDIATION_DEPS_REMEDIATION}"
+  local run_image pull_args=()
+  if [[ -n "${GLOG_IMAGE_DEPS_REMEDIATION:-}" ]]; then
+    run_image="$GLOG_IMAGE_DEPS_REMEDIATION"
+  else
+    run_image="${registry}${image_name}"
+    pull_args=(--pull always)
+  fi
+  if [[ ! -s "$path/.glog/sca-findings.json" ]]; then
+    echo "WARNING: dependency remediation skipped, $path/.glog/sca-findings.json was not produced (the dependency scan stage has to run)." >&2
+    return 0
+  fi
+  local args=()
+  if [[ -n "${GLOG_DEPSCAN_VDB_VOLUME:-}" ]]; then
+    if [[ "${GLOG_DEPSCAN_VDB_VOLUME}" == /* ]]; then
+      mkdir -p "${GLOG_DEPSCAN_VDB_VOLUME}"
+    elif ! docker volume inspect "${GLOG_DEPSCAN_VDB_VOLUME}" > /dev/null 2>&1; then
+      docker volume create "${GLOG_DEPSCAN_VDB_VOLUME}" > /dev/null
+    fi
+    args+=(-v "${GLOG_DEPSCAN_VDB_VOLUME}:/vdb")
+  fi
+  echo "Dependency remediation: verifying library upgrades in $path"
+  if ! docker run "${pull_args[@]}" --rm \
+      "${args[@]}" \
+      -e HOST_UID="$(id -u)" \
+      -e HOST_GID="$(id -g)" \
+      -e GLOG_IMAGE="$image_name" \
+      -e HOST_PROJECT_PATH="$path" \
+      -e GLOG_REMEDIATION_MODE="${GLOG_REMEDIATION_MODE:-patch}" \
+      -e GLOG_REMEDIATION_APPLY="${GLOG_REMEDIATION_APPLY:-}" \
+      -e GLOG_DEPS_RECHECK_PHASE="${GLOG_DEPS_RECHECK_PHASE:-full}" \
+      -v "$path":/app \
+      "$run_image"; then
+    echo "WARNING: dependency remediation failed; scan results are unaffected." >&2
+    return 0
+  fi
+  if [[ -s "$path/.glog/glog-deps-remediation.patch" ]]; then
+    echo "Dependency upgrade patch: $path/.glog/glog-deps-remediation.patch (review, then git apply)"
+  fi
+}
+
+# The client-facing pull-request body: a curated rendering of the scan
+# artifacts, kept separate from the engineer-facing report so service
+# internals (models, endpoints, billing, gate names) never reach a PR.
+render_pr_body() {
+  local path="$1"
+  local server=""
+  server="$(resolver_server_url 2>/dev/null || true)"
+  if ! python3 "$ACTION_DIR/pr_body.py" --dir "$path/.glog" --server "$server"; then
+    echo "WARNING: pull-request body rendering failed; the PR step will fall back to its own template." >&2
+  fi
+}
+
 usage() {
   cat <<'EOF'
 Glog.AI Scanner CLI
@@ -418,6 +477,10 @@ Options:
   --remediate-local         Shorthand for --remediation-mode local
   --remediate-dry-run       Triage only: no edits, no patch
   --remediate-min-severity S  Severity floor: LOW (default), MEDIUM, HIGH or CRITICAL
+  --remediate-deps         Also fix vulnerable dependencies: verify and apply
+                           manifest upgrades through the per-finding proof gate.
+                           Runs the dependency scan (oss) stage when needed;
+                           implies --remediate.
   --remediate-max-findings N  Cap the findings handed to the fix agent, highest severity first
   --require-verified        Accept a fix only when the project's own build/test/lint passed
   --allow-dirty             Let branch/local mode run on a tree with uncommitted changes
@@ -1141,6 +1204,7 @@ REBUILD_IMAGE="${REBUILD_IMAGE:-ghcr.io/glogai/${GLOG_SCAN_IMAGE_REBUILD_REBUILD
 # unbounded run would make the scan far too slow on large lockfiles.
 REBUILD_MAX_PACKAGES="${REBUILD_MAX_PACKAGES:-}"
 REMEDIATE="${REMEDIATE:-false}"
+REMEDIATE_DEPS="${REMEDIATE_DEPS:-false}"
 GLOG_REMEDIATION_MODE="${GLOG_REMEDIATION_MODE:-patch}"
 GLOG_REMEDIATION_APPLY="${GLOG_REMEDIATION_APPLY:-}"
 GLOG_REMEDIATION_REQUIRE_VERIFIED="${GLOG_REMEDIATION_REQUIRE_VERIFIED:-}"
@@ -1210,6 +1274,7 @@ while [[ $# -gt 0 ]]; do
     --remediate-dry-run) GLOG_REMEDIATION_APPLY=false; REMEDIATE=true; shift ;;
     --remediate-min-severity) GLOG_REMEDIATION_MIN_SEVERITY="$2"; REMEDIATE=true; shift 2 ;;
     --remediate-max-findings) GLOG_REMEDIATION_MAX_FINDINGS="$2"; REMEDIATE=true; shift 2 ;;
+    --remediate-deps) REMEDIATE_DEPS=true; REMEDIATE=true; shift ;;
     --require-verified) GLOG_REMEDIATION_REQUIRE_VERIFIED=true; shift ;;
     --allow-dirty) GLOG_REMEDIATION_ALLOW_DIRTY=true; shift ;;
      -h|--help) usage; exit 0 ;;
@@ -1287,6 +1352,10 @@ for cmd in "${COMMANDS[@]}"; do
         continue
       fi
       run_remediation "$(cd "$PROJECT_PATH" && pwd)" "$REGISTRY"
+      if [[ "$REMEDIATE_DEPS" == "true" ]]; then
+        run_deps_remediation "$(cd "$PROJECT_PATH" && pwd)" "$REGISTRY"
+      fi
+      render_pr_body "$(cd "$PROJECT_PATH" && pwd)"
       ;;
     clean)
       echo "Cleaning .glog directory in $PROJECT_PATH..."
@@ -1353,14 +1422,25 @@ for cmd in "${COMMANDS[@]}"; do
         LANGUAGES+=('vex')
       fi
 
+      # Dependency (SCA) fixes consume the dependency-findings sidecar the
+      # oss stage writes (.glog/sca-findings.json); queue the stage when the
+      # caller asked for --remediate-deps without a dependency scan.
+      if [[ "$REMEDIATE_DEPS" == "true" && " ${LANGUAGES[*]} " != *" oss "* ]]; then
+        LANGUAGES+=('oss')
+      fi
+
       # Every image this run will use, resolved before the first container
       # starts. Here rather than earlier because LANGUAGES is only final now.
+      extra_stage_images=()
       if [[ "$REMEDIATE" == "true" && -z "${GLOG_IMAGE_REMEDIATION:-}" ]]; then
         IMAGE_MAP[remediation]="$GLOG_SCAN_IMAGE_REMEDIATION_REMEDIATION"
-        verify_images "$REGISTRY" "${LANGUAGES[@]}" remediation
-      else
-        verify_images "$REGISTRY" "${LANGUAGES[@]}"
+        extra_stage_images+=(remediation)
       fi
+      if [[ "$REMEDIATE_DEPS" == "true" && -z "${GLOG_IMAGE_DEPS_REMEDIATION:-}" ]]; then
+        IMAGE_MAP[deps-remediation]="$GLOG_SCAN_IMAGE_DEPS_REMEDIATION_DEPS_REMEDIATION"
+        extra_stage_images+=(deps-remediation)
+      fi
+      verify_images "$REGISTRY" "${LANGUAGES[@]}" ${extra_stage_images[@]+"${extra_stage_images[@]}"}
 
       # Same moment as the image check: LANGUAGES and the overrides are final,
       # and nothing has been pulled or started yet.
@@ -1427,6 +1507,10 @@ for cmd in "${COMMANDS[@]}"; do
        # developer will apply them, and the persisted SARIF is there too.
        if [[ "$REMEDIATE" == "true" ]]; then
          run_remediation "$PROJECT_PATH" "$REGISTRY"
+         if [[ "$REMEDIATE_DEPS" == "true" ]]; then
+           run_deps_remediation "$PROJECT_PATH" "$REGISTRY"
+         fi
+         render_pr_body "$PROJECT_PATH"
        fi
        if [[ "$SBOM_GATE_FAILED" == "true" ]]; then
          echo "Exiting 3 because the SBOM quality gate failed (artifacts were still written to .glog/)." >&2
