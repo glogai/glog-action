@@ -54,6 +54,25 @@ def _clean(text: str, limit: int = 140) -> str:
     return text[: limit - 1] + "…" if len(text) > limit else text
 
 
+def _cwe_list(value, rule) -> list:
+    """CWE ids from the result property (string or list) with the rule's
+    cwe objects as fallback."""
+    raw = value if value is not None else (rule or {}).get("cwe")
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    out = []
+    for item in raw:
+        if isinstance(item, dict):
+            ident = item.get("id")
+            if ident:
+                out.append(str(ident))
+        elif item:
+            out.append(str(item))
+    return out
+
+
 def _severity_from_score(score) -> str:
     try:
         value = float(score)
@@ -85,11 +104,13 @@ def _fixed_code_findings(glog: Path) -> list[dict]:
                 uri = ((loc.get("artifactLocation") or {}).get("uri") or "").replace("\\", "/")
                 start = (loc.get("region") or {}).get("startLine")
                 severity = (result.get("properties") or {}).get("glog-severity", "")
+                rule = None
+                index = result.get("ruleIndex")
+                if isinstance(index, int) and 0 <= index < len(rules):
+                    rule = rules[index]
+                elif result.get("ruleId"):
+                    rule = next((r for r in rules if r.get("id") == result["ruleId"]), None)
                 if not severity:
-                    index = result.get("ruleIndex")
-                    rule = rules[index] if isinstance(index, int) and 0 <= index < len(rules) else None
-                    if rule is None and result.get("ruleId"):
-                        rule = next((r for r in rules if r.get("id") == result["ruleId"]), None)
                     severity = _severity_from_score(
                         ((rule or {}).get("properties") or {}).get("security-severity"))
                 msgs[fp] = {
@@ -97,7 +118,7 @@ def _fixed_code_findings(glog: Path) -> list[dict]:
                     "file": uri,
                     "line": start,
                     "severity": severity,
-                    "cwe": (result.get("properties") or {}).get("glog-source-cwe") or [],
+                    "cwe": _cwe_list((result.get("properties") or {}).get("glog-source-cwe"), rule),
                 }
     applied = []
     try:
