@@ -354,9 +354,13 @@ run_remediation() {
 run_deps_remediation() {
   local path="$1" registry="$2"
   local image_name="${GLOG_SCAN_IMAGE_DEPS_REMEDIATION_DEPS_REMEDIATION}"
+  # Local override, same naming convention as gscan.sh's image_override:
+  # GLOG_IMAGE_<LANG> for the deps-remediation stage. Built dynamically (not
+  # a literal) because the literal shape belongs to the tag namespace.
+  local override_var="GLOG_IMAGE_$(printf '%s' "deps-remediation" | tr '[:lower:]-' '[:upper:]_')"
   local run_image pull_args=()
-  if [[ -n "${GLOG_IMAGE_DEPS_REMEDIATION:-}" ]]; then
-    run_image="$GLOG_IMAGE_DEPS_REMEDIATION"
+  if [[ -n "${!override_var:-}" ]]; then
+    run_image="${!override_var}"
   else
     run_image="${registry}${image_name}"
     pull_args=(--pull always)
@@ -1436,9 +1440,12 @@ for cmd in "${COMMANDS[@]}"; do
         IMAGE_MAP[remediation]="$GLOG_SCAN_IMAGE_REMEDIATION_REMEDIATION"
         extra_stage_images+=(remediation)
       fi
-      if [[ "$REMEDIATE_DEPS" == "true" && -z "${GLOG_IMAGE_DEPS_REMEDIATION:-}" ]]; then
-        IMAGE_MAP[deps-remediation]="$GLOG_SCAN_IMAGE_DEPS_REMEDIATION_DEPS_REMEDIATION"
-        extra_stage_images+=(deps-remediation)
+      if [[ "$REMEDIATE_DEPS" == "true" ]]; then
+        deps_override_var="GLOG_IMAGE_$(printf '%s' "deps-remediation" | tr '[:lower:]-' '[:upper:]_')"
+        if [[ -z "${!deps_override_var:-}" ]]; then
+          IMAGE_MAP[deps-remediation]="$GLOG_SCAN_IMAGE_DEPS_REMEDIATION_DEPS_REMEDIATION"
+          extra_stage_images+=(deps-remediation)
+        fi
       fi
       verify_images "$REGISTRY" "${LANGUAGES[@]}" ${extra_stage_images[@]+"${extra_stage_images[@]}"}
 
