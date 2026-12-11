@@ -159,10 +159,16 @@ def _deps_sections(glog: Path):
         for target in summary.get("targets", []):
             if not isinstance(target, dict) or target.get("status") not in ("verified", "not-fully-verified"):
                 continue
+            # Transitive pins ride on npm's overrides block: the gate proves
+            # install + advisory-absence, not runtime behaviour - the body
+            # says so.
+            override = "overrides" in (target.get("strategies") or [])
             for comp in target.get("components", []):
                 if "->" in str(comp):
                     upgraded_purls.add(str(comp).split("->")[0])
-                    applied.append(str(comp))
+                    applied.append(
+                        f"{comp} (npm override; verified by install + re-scan)"
+                        if override else str(comp))
     sidecar = _load_json(glog / SCA_SIDECAR_NAME)
     if isinstance(sidecar, dict):
         for finding in sidecar.get("findings", []):
