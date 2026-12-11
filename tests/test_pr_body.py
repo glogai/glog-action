@@ -63,7 +63,7 @@ class PrBodyTests(unittest.TestCase):
         })
         _write(self.glog, "glog-deps-remediation.json", {
             "targets": [{"status": "verified", "components": ["npm/express@4.16.1->4.19.2"]},
-                        {"status": "verified", "components": ["npm/cookie@0.4.0->0.7.0"],
+                        {"status": "not_fully_verified", "components": ["npm/cookie@0.4.0->0.7.0"],
                          "strategies": ["overrides"]}]})
         _write(self.glog, "sca-findings.json", {"schema": "glog-sca-findings/v1", "findings": [
             {"index": 0, "id": "a", "cve": "CVE-2019-10744", "ecosystem": "npm",
@@ -103,6 +103,7 @@ class PrBodyTests(unittest.TestCase):
         self.assertIn("cookie** (npm) 0.4.0->0.7.0 (npm override; verified by install + re-scan)", text)
         self.assertIn("| vulnerable dependencies upgraded | 2 |", text)
         self.assertIn("CVE-2019-10744", text)  # pending advisory table
+        self.assertNotIn("upgrade to 4.19.2", text)  # upgraded express leaves the pending table
         self.assertIn("upgrade to 4.17.21", text)
         self.assertIn("1 exploitable", text)    # VEX counts
         self.assertIn("1 packages", text)       # supply-chain line
