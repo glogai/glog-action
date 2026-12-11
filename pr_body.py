@@ -178,18 +178,23 @@ def _deps_sections(glog: Path):
         for finding in sidecar.get("findings", []):
             if not isinstance(finding, dict):
                 continue
-            purl_at = f"{finding.get('purl', '')}"
+            # The sidecar nests: {advisory:{cve,severity}, component:{
+            # ecosystem,name,version,purl}, fixed_versions, recommendation}.
+            comp = finding.get("component") or {}
+            adv = finding.get("advisory") or {}
+            purl_at = str(finding.get("purl") or comp.get("purl") or "")
             if purl_at and purl_at in upgraded_purls:
                 continue
             fixed = ", ".join((finding.get("fixed_versions") or [])[:3])
             pending.append({
-                "name": f"{finding.get('ecosystem', '')}/{finding.get('name', '')}",
-                "version": finding.get("version", ""),
-                "cve": finding.get("cve") or finding.get("id", ""),
-                "severity": finding.get("severity", ""),
+                "name": f"{finding.get('ecosystem') or comp.get('ecosystem', '')}/"
+                        f"{finding.get('name') or comp.get('name', '')}",
+                "version": str(finding.get("version") or comp.get("version", "")),
+                "cve": str(finding.get("cve") or adv.get("cve") or finding.get("id", "")),
+                "severity": str(finding.get("severity") or adv.get("severity", "")),
                 "fixed": fixed,
                 "recommendation": _clean(finding.get("recommendation", ""), 160),
-                "reach": (finding.get("reach_state") or "unknown").lower(),
+                "reach": (str(finding.get("reach_state") or "unknown")).lower(),
             })
     pending.sort(key=lambda f: (_sev_rank(f["severity"]), f["name"]))
     return applied, pending

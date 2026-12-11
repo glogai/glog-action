@@ -70,9 +70,14 @@ class PrBodyTests(unittest.TestCase):
              "name": "lodash", "version": "4.17.10", "purl": "pkg:npm/lodash@4.17.10",
              "severity": "critical", "fixed_versions": ["4.17.21"],
              "recommendation": "Upgrade lodash", "reach_state": "unknown"},
-            {"index": 1, "id": "b", "cve": "CVE-2024-29041", "ecosystem": "npm",
-             "name": "express", "version": "4.16.1", "purl": "pkg:npm/express@4.16.1",
-             "severity": "high", "fixed_versions": ["4.19.2"], "reach_state": "exploitable"},
+            {"index": 1, "id": "b", "advisory": {"cve": "CVE-2024-29041", "severity": "high"},
+             "component": {"ecosystem": "npm", "name": "express", "version": "4.16.1",
+                           "purl": "pkg:npm/express@4.16.1"},
+             "fixed_versions": ["4.19.2"]},
+            {"index": 2, "id": "c", "advisory": {"cve": "CVE-2015-1166", "severity": "critical"},
+             "component": {"ecosystem": "npm", "name": "node-serialize", "version": "0.0.4",
+                           "purl": "pkg:npm/node-serialize@0.0.4"},
+             "fixed_versions": []},
         ]})
         _write(self.glog, "vex.cdx.json", {"vulnerabilities": [
             {"id": "CVE-2024-29041", "ratings": [{"severity": "high"}],
@@ -104,6 +109,8 @@ class PrBodyTests(unittest.TestCase):
         self.assertIn("| vulnerable dependencies upgraded | 2 |", text)
         self.assertIn("CVE-2019-10744", text)  # pending advisory table
         self.assertNotIn("upgrade to 4.19.2", text)  # upgraded express leaves the pending table
+        self.assertIn("npm/node-serialize@0.0.4", text)  # nested rows render
+        self.assertIn("no fix version published", text)
         self.assertIn("upgrade to 4.17.21", text)
         self.assertIn("1 exploitable", text)    # VEX counts
         self.assertIn("1 packages", text)       # supply-chain line
