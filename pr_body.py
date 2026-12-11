@@ -157,15 +157,19 @@ def _deps_sections(glog: Path):
     upgraded_purls = set()
     if isinstance(summary, dict):
         for target in summary.get("targets", []):
-            if not isinstance(target, dict) or target.get("status") not in ("verified", "not-fully-verified"):
+            if not isinstance(target, dict) or str(target.get("status", "")).replace("-", "_") not in ("verified", "not_fully_verified"):
                 continue
             # Transitive pins ride on npm's overrides block: the gate proves
             # install + advisory-absence, not runtime behaviour - the body
             # says so.
             override = "overrides" in (target.get("strategies") or [])
+            # A gate cap (not fully verified: rescan/project evidence was
+            # unavailable) is still an applied, kept change; only outright
+            # rejection stays out of the applied table.
             for comp in target.get("components", []):
                 if "->" in str(comp):
-                    upgraded_purls.add(str(comp).split("->")[0])
+                    purl = "pkg:" + str(comp).split("->")[0]
+                    upgraded_purls.add(purl)
                     applied.append(
                         f"{comp} (npm override; verified by install + re-scan)"
                         if override else str(comp))
