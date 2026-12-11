@@ -62,7 +62,9 @@ class PrBodyTests(unittest.TestCase):
             "tokens": {"triage": 999, "review": 999, "fix": 999, "total": 2997},
         })
         _write(self.glog, "glog-deps-remediation.json", {
-            "targets": [{"status": "verified", "components": ["npm/express@4.16.1->4.19.2"]}]})
+            "targets": [{"status": "verified", "components": ["npm/express@4.16.1->4.19.2"]},
+                        {"status": "verified", "components": ["npm/cookie@0.4.0->0.7.0"],
+                         "strategies": ["overrides"]}]})
         _write(self.glog, "sca-findings.json", {"schema": "glog-sca-findings/v1", "findings": [
             {"index": 0, "id": "a", "cve": "CVE-2019-10744", "ecosystem": "npm",
              "name": "lodash", "version": "4.17.10", "purl": "pkg:npm/lodash@4.17.10",
@@ -98,6 +100,8 @@ class PrBodyTests(unittest.TestCase):
         self.assertIn("CWE-798", text)
         self.assertIn("CRITICAL", text)
         self.assertIn("4.19.2", text)          # applied library upgrade
+        self.assertIn("cookie** (npm) 0.4.0->0.7.0 (npm override; verified by install + re-scan)", text)
+        self.assertIn("| vulnerable dependencies upgraded | 2 |", text)
         self.assertIn("CVE-2019-10744", text)  # pending advisory table
         self.assertIn("upgrade to 4.17.21", text)
         self.assertIn("1 exploitable", text)    # VEX counts
