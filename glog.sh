@@ -389,6 +389,7 @@ run_deps_remediation() {
       -e GLOG_REMEDIATION_MODE="${GLOG_REMEDIATION_MODE:-patch}" \
       -e GLOG_REMEDIATION_APPLY="${GLOG_REMEDIATION_APPLY:-}" \
       -e GLOG_REMEDIATION_DEPS_ENABLED=true \
+      -e GLOG_REMEDIATION_DEPS_APPLY=true \
       -e GLOG_DEPS_RECHECK_PHASE="${GLOG_DEPS_RECHECK_PHASE:-full}" \
       -v "$path":/app \
       "$run_image"; then

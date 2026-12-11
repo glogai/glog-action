@@ -86,7 +86,9 @@ class DepsRemediationFlowTests(unittest.TestCase):
         self.assertTrue(any("resolver" in i for i in images), images)
         # Without the flag the image logs "skipping the dependency pass" and
         # upgrades nothing; the host has to turn the pass on.
-        self.assertIn("GLOG_REMEDIATION_DEPS_ENABLED", self.log.read_text())
+        deps_call = self.log.read_text()
+        self.assertIn("GLOG_REMEDIATION_DEPS_ENABLED", deps_call)
+        self.assertIn("GLOG_REMEDIATION_DEPS_APPLY", deps_call)
 
     def test_remediate_deps_needs_no_explicit_remediate(self) -> None:
         result = self.run_scan("--remediate-deps", env={"STUB_OSS_SIDECAR": "1"})
