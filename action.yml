@@ -866,7 +866,7 @@ runs:
               if (issue.pull_request) continue;
               const body = issue.body ?? "";
               const m = body.match(fingerprintRegex);
-              if (m)               existingByFingerprint.set(m[1], { number: issue.number, state: issue.state, state_reason: issue.state_reason });
+              if (m)               existingByFingerprint.set(m[1], { number: issue.number, state: issue.state, state_reason: issue.state_reason, labels: (issue.labels || []).map(l => (typeof l === "string" ? l : l.name)) });
             }
 
             if (data.length < 100) break;
@@ -975,6 +975,23 @@ runs:
                   repo: context.repo.repo,
                   issue_number: existing.number
                 });
+                const reopenLabels = existing.labels || [];
+                if (!reopenLabels.includes("glog-fix-pending")) {
+                  await github.rest.issues.addLabels({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    labels: ["glog-fix-pending"]
+                  });
+                }
+                if (reopenLabels.includes("glog-fix-ready")) {
+                  await github.rest.issues.removeLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    issue_number: existing.number,
+                    name: "glog-fix-ready"
+                  }).catch(() => {});
+                }
                 await github.rest.issues.createComment({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
@@ -983,6 +1000,16 @@ runs:
                 });
                 core.info(`Reopened issue #${existing.number}: finding ${fp} regressed.`);
               }
+              const openLabels = existing.labels || [];
+              if (!openLabels.includes("glog-fix-pending") && !openLabels.includes("glog-fix-ready")) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  labels: ["glog-fix-pending"]
+                }).catch(() => {});
+              }
+
               await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -999,7 +1026,7 @@ runs:
               repo: context.repo.repo,
               title,
               body,
-              labels: ["sarif", "security", "glog", "copilot"]
+              labels: ["sarif", "security", "glog", "copilot", "glog-fix-pending"]
             });
 
             existingByFingerprint.set(fp, issue.data.number);
@@ -1220,6 +1247,26 @@ runs:
               sys.exit(0)
           marker = re.compile(r"glog-fingerprint:\s*([^\s]+)")
 
+          def ensure(label, color):
+              base = f"repos/{os.environ['GITHUB_REPOSITORY']}/labels"
+              if gh("api", "-X", "GET", f"{base}/{label}").returncode != 0:
+                  gh("api", "-X", "POST", base, "-f", f"name={label}", "-f", f"color={color}")
+
+          for label, color in (("glog-fix-pending", "0e8a16"),
+                               ("glog-fix-ready", "1d76db"),
+                               ("glog-gate-reverted", "d93f0b")):
+              ensure(label, color)
+
+          def relabel(n, add=(), remove=()):
+              base = f"repos/{os.environ['GITHUB_REPOSITORY']}/issues/{n}/labels"
+              if add:
+                  args = ["api", "-X", "POST", base]
+                  for lab in add:
+                      args += ["-F", f"labels[]={lab}"]
+                  gh(*args)
+              for lab in remove:
+                  gh("api", "-X", "DELETE", f"{base}/{lab}")
+
           def comment(n, body):
               seen = gh("issue", "view", str(n), "--json", "comments",
                         "--jq", ".comments[].body")
@@ -1235,10 +1282,12 @@ runs:
               fp, n = m.group(1), issue["number"]
               if fp in fixed and len(closes) < 150:
                   closes.append(n)
+                  relabel(n, add=["glog-fix-ready"], remove=["glog-fix-pending", "glog-gate-reverted"])
                   comment(n, f"glog-run: {run}\n\nGlog.AI produced a gate-verified "
                             f"fix in #{prn}; merging that pull request closes this issue.")
               elif fp in reverted and reverted_note < 25:
                   reverted_note += 1
+                  relabel(n, add=["glog-gate-reverted"])
                   comment(n, f"glog-run: {run}\n\nGlog.AI attempted an automated fix "
                             f"for this finding (run {run}) but the change failed the "
                             "verification gate and was reverted; the issue stays open "
