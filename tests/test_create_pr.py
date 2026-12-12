@@ -66,6 +66,18 @@ class CreatePrScript(unittest.TestCase):
         self.assertIn("glog-run:", self.run)
         self.assertIn("verification gate and was reverted", self.run)
 
+    def test_fix_lifecycle_labels(self):
+        # The filterable issue<->PR lifecycle: pending -> ready on a
+        # gate-verified fix, gate-reverted on a failed attempt.
+        self.assertIn("glog-fix-ready", self.run)
+        self.assertIn("glog-fix-pending", self.run)
+        self.assertIn("glog-gate-reverted", self.run)
+        self.assertIn("relabel(", self.run)
+        whole = ACTION.read_text()
+        self.assertIn('labels: ["sarif", "security", "glog", "copilot", "glog-fix-pending"]', whole)  # set at creation
+        self.assertIn('labels: ["glog-fix-pending"]', whole)  # reset on regression reopen
+        self.assertIn('name: "glog-fix-ready"', whole)  # cleared on reopen
+
     def test_pr_number_without_unsupported_flags(self):
         # gh pr create has no --json: the number must come from gh pr view.
         self.assertIn("gh pr view --json number --jq .number", self.run)
