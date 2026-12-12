@@ -858,7 +858,7 @@ runs:
               if (issue.pull_request) continue;
               const body = issue.body ?? "";
               const m = body.match(fingerprintRegex);
-              if (m) existingByFingerprint.set(m[1], { number: issue.number, state: issue.state });
+              if (m)               existingByFingerprint.set(m[1], { number: issue.number, state: issue.state, state_reason: issue.state_reason });
             }
 
             if (data.length < 100) break;
@@ -954,10 +954,27 @@ runs:
 
             if (existing) {
               if (existing.state === "closed") {
-                core.info(`Skipping fingerprint ${fp} because issue #${existing.number} is closed (marked as not a vuln).`);
-                continue;
+                if (existing.state_reason === "not_planned") {
+                  core.info(`Skipping fingerprint ${fp} because issue #${existing.number} was closed as not planned (triaged away by a human).`);
+                  continue;
+                }
+                // Closed as resolved (typically: a Glog.AI remediation PR
+                // merged and auto-closed it) or plain-closed - and the same
+                // finding is back in this scan: that is a regression, and it
+                // must speak again, not be silenced by its own history.
+                await github.rest.issues.reopen({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number
+                });
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: existing.number,
+                  body: `Glog.AI re-detected this finding in run ${context.runId} (https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) after the issue had been closed: reopening it.`
+                });
+                core.info(`Reopened issue #${existing.number}: finding ${fp} regressed.`);
               }
-              
               await github.rest.issues.update({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
