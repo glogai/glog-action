@@ -231,6 +231,14 @@ inputs:
     description: "Cap on the findings handed to the fix agent per run, highest severity first. Empty means no cap."
     required: false
     default: ''
+  create-pr:
+    description: Open a remediation pull request from the gate-verified fixes (one commit per verified edit group) and link it to the SARIF issues by fingerprint (Closes lines + issue comments). Requires permissions contents:write, pull-requests:write, issues:write. Default is false.
+    required: false
+    default: false
+  pr-base:
+    description: Base branch for the remediation pull request. Defaults to the branch the workflow runs on.
+    required: false
+    default: ""
   remediate-deps:
     description: "Also fix vulnerable dependencies: the dependency scan runs if needed and upgrades are verified per finding (build/proof gate) and applied to manifests. Writes .glog/glog-deps-remediation.* and leaves the edits for the caller's commit/PR step. Implies remediate. Default is false."
     required: false
@@ -1060,3 +1068,185 @@ runs:
           }
 
     
+
+    - name: Open remediation pull request
+      if: ${{ inputs.create-pr == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token != '' && inputs.github-token || github.token }}
+        GLOG_PR_BASE: ${{ inputs.pr-base }}
+        GLOG_PATH: ${{ inputs.path }}
+      run: |
+          # Each gate-verified edit group (one file + the finding identities it
+          # resolves, per the remediation progress log) becomes its own commit,
+          # so a reviewer can drop any single fix by dropping one commit. The
+          # PR and the SARIF issues share the glog-pfp-ruleFileCode/v1
+          # fingerprint: fixed findings get Closes lines (merge auto-closes)
+          # and a pointer comment; gate-reverted attempts get an honest
+          # "attempted, still needs a human" comment. Idempotent per run.
+          cd "$GLOG_PATH"
+          sanitize() { git restore --staged -- .glog 2>/dev/null || true; }
+          if [ -z "$(git status --porcelain | grep -v ' \.glog/' || true)" ]; then
+            echo "No AI fixes in the tree; no PR to open."
+            exit 0
+          fi
+          BASE=$(git rev-parse --abbrev-ref HEAD)
+          [ -n "${GLOG_PR_BASE:-}" ] && BASE="$GLOG_PR_BASE"
+          BR="glog/remediation-$(date +%Y%m%d-%H%M%S)"
+          ORIG=$(git rev-parse HEAD)
+          git config user.name "glog-ai-bot"
+          git config user.email "glog-ai-bot@users.noreply.github.com"
+          git checkout -b "$BR"
+          GLOG_FIXGROUPS=$(python3 - <<'PY'
+          import json, os, sys
+          try:
+              sarif = json.load(open('.glog/glog-ai-triaged.sarif'))
+          except Exception:
+              sarif = None
+          msgs = {}
+          if sarif:
+              for run in sarif.get('runs', []):
+                  for r in run.get('results', []):
+                      fp = (r.get('partialFingerprints') or {}).get('glog-pfp-ruleFileCode/v1')
+                      if fp:
+                          try:
+                              text = r['message']['text'].strip().replace('\n', ' ')
+                          except Exception:
+                              text = 'security finding'
+                          msgs[fp] = text[:110]
+          try:
+              lines = open('.glog/glog-ai-remediation-progress.jsonl').read().splitlines()
+          except Exception:
+              sys.exit(0)
+          fixed_fps, reverted_fps = set(), set()
+          for line in lines:
+              line = line.strip()
+              if not line:
+                  continue
+              try:
+                  e = json.loads(line)
+              except Exception:
+                  continue
+              status = e.get('status')
+              outs = e.get('finding_outcomes') or {}
+              ids = [i for i, st in outs.items() if st in ('applied', 'fixed', 'ok')] or list(e.get('identities') or [])
+              if status in ('applied', 'fixed', 'ok'):
+                  fixed_fps.update(ids)
+                  f = e.get('file')
+                  if not f or not os.path.isfile(f):
+                      continue
+                  texts = [msgs[i] for i in ids if i in msgs]
+                  label = texts[0] if texts else ('security fixes in ' + f)
+                  extra = '' if len(texts) < 2 else ' (+%d more)' % (len(texts) - 1)
+                  print('%s\t%s%s' % (f, label, extra))
+              elif status == 'reverted':
+                  reverted_fps.update(e.get('identities') or [])
+          with open('/tmp/glog-fixed-fps.txt', 'w') as fh:
+              fh.write('\n'.join(sorted(fixed_fps)))
+          with open('/tmp/glog-reverted-fps.txt', 'w') as fh:
+              fh.write('\n'.join(sorted(reverted_fps)))
+          PY
+          )
+          while IFS=$'\t' read -r f ms; do
+            [ -n "$f" ] || continue
+            git add -- "$f" 2>/dev/null || continue
+            sanitize
+            git diff --cached --quiet && continue
+            git commit -q -m "fix(security): $ms" \
+              -m "File: $f - fix produced by glogai/glog-action AI remediation and verified by the remediation gate."
+          done <<< "$GLOG_FIXGROUPS"
+          # Any source change the progress log did not account for (new files,
+          # cross-file groups) still belongs in the PR - but never .glog.
+          git add -A --ignore-errors . 2>/dev/null || true
+          sanitize
+          if ! git diff --cached --quiet; then
+            MANIFEST_RE='(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.txt|pyproject\.toml|Pipfile|pom\.xml|build\.gradle(\.kts)?|go\.mod|go\.sum|composer\.json|Gemfile\.lock)$'
+            if git diff --cached --name-only | grep -qvE "$MANIFEST_RE"; then
+              git commit -q -m "fix(security): remaining gate-verified remediation changes"
+            else
+              git commit -q -m "chore(deps): upgrade vulnerable libraries (per-finding verified)"
+            fi
+          fi
+          if [ "$(git rev-list --count "$ORIG"..HEAD)" -eq 0 ]; then
+            echo "No committable source fixes (only artifact churn); no PR to open."
+            git checkout -q "$BASE" 2>/dev/null || true
+            exit 0
+          fi
+          git push origin "$BR"
+          {
+            if [ -s .glog/glog-pr-body.md ]; then
+              cat .glog/glog-pr-body.md
+            else
+              echo "## Glog.AI security remediation"
+              echo
+              echo "Automated fixes from glogai/glog-action (each fix verified by the remediation gate; reverted fixes never enter this diff)."
+              echo
+              if [ -f .glog/glog-ai-remediation-report.md ]; then
+                cat .glog/glog-ai-remediation-report.md
+              fi
+            fi
+          } > /tmp/glog-pr-body.md
+          gh pr create --base "$BASE" --head "$BR" \
+            --title "Glog.AI security remediation ($BASE)" \
+            --body-file /tmp/glog-pr-body.md
+          PRN=$(gh pr view --json number --jq .number 2>/dev/null || true)
+          python3 - "$PRN" <<'PY'
+          import json, os, re, subprocess, sys
+
+          prn = sys.argv[1].strip()
+          if not prn:
+              sys.exit(0)
+          run = os.environ.get("GITHUB_RUN_ID", "")
+
+          def readset(path):
+              try:
+                  return {l.strip() for l in open(path) if l.strip()}
+              except OSError:
+                  return set()
+
+          fixed = readset("/tmp/glog-fixed-fps.txt")
+          reverted = readset("/tmp/glog-reverted-fps.txt")
+          if not (fixed or reverted):
+              sys.exit(0)
+
+          def gh(*args, **kw):
+              return subprocess.run(["gh", *args], capture_output=True, text=True, **kw)
+
+          out = gh("issue", "list", "--label", "sarif", "--state", "open",
+                   "--json", "number,body", "--limit", "300")
+          try:
+              issues = json.loads(out.stdout or "[]")
+          except ValueError:
+              sys.exit(0)
+          marker = re.compile(r"glog-fingerprint:\s*([^\s]+)")
+
+          def comment(n, body):
+              seen = gh("issue", "view", str(n), "--json", "comments",
+                        "--jq", ".comments[].body")
+              if f"glog-run: {run}" in (seen.stdout or ""):
+                  return  # this run already spoke on the issue
+              gh("issue", "comment", str(n), "--body", body)
+
+          closes, reverted_note = [], 0
+          for issue in issues:
+              m = marker.search(issue.get("body") or "")
+              if not m:
+                  continue
+              fp, n = m.group(1), issue["number"]
+              if fp in fixed and len(closes) < 150:
+                  closes.append(n)
+                  comment(n, f"glog-run: {run}\n\nGlog.AI produced a gate-verified "
+                            f"fix in #{prn}; merging that pull request closes this issue.")
+              elif fp in reverted and reverted_note < 25:
+                  reverted_note += 1
+                  comment(n, f"glog-run: {run}\n\nGlog.AI attempted an automated fix "
+                            f"for this finding (run {run}) but the change failed the "
+                            "verification gate and was reverted; the issue stays open "
+                            "for a manual fix.")
+          if closes:
+              with open("/tmp/glog-pr-body.md", "a") as fh:
+                  fh.write("\n## Linked issues\n\n")
+                  for n in closes:
+                      fh.write(f"- Closes #{n}\n")
+              gh("pr", "edit", prn, "--body-file", "/tmp/glog-pr-body.md")
+          PY
