@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""gitlab_mr.py: the GitLab port of the GitHub issue + remediation-PR steps.
+
+Only the pure half is exercised here (fingerprint selection, issue rendering,
+progress folding, commit-message selection) - the GitLab/git IO is a thin
+subprocess/urllib layer around these decisions. The join key that links a
+gate-verified fix to the issue a scan created must survive: the same
+glog-pfp-ruleFileCode/v1 fingerprint the GitHub step uses.
+
+Run: python3 -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import gitlab_mr  # noqa: E402
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_full_fingerprint_wins(self):
+        r = {"fingerprints": {gitlab_mr.FULL_FP_KEY: "FULL"},
+             "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "PARTIAL"}}
+        self.assertEqual(gitlab_mr.pick_fingerprint(r), "FULL")
+
+    def test_partial_line_before_code(self):
+        r = {"partialFingerprints": {
+            gitlab_mr.PFP_LINE_KEY: "LINE", gitlab_mr.PFP_CODE_KEY: "CODE"}}
+        self.assertEqual(gitlab_mr.pick_fingerprint(r), "LINE")
+
+    def test_code_partial_fallback(self):
+        r = {"partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "CODE"}}
+        self.assertEqual(gitlab_mr.pick_fingerprint(r), "CODE")
+
+    def test_missing_returns_none(self):
+        self.assertIsNone(gitlab_mr.pick_fingerprint({}))
+
+    def test_all_candidate_fingerprints(self):
+        r = {"fingerprints": {gitlab_mr.FULL_FP_KEY: "FULL"},
+             "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "CODE"}}
+        self.assertEqual(gitlab_mr._first_result_fingerprints(r), {"FULL", "CODE"})
+
+
+class BuildIssueTests(unittest.TestCase):
+    def _result(self, **over):
+        base = {
+            "message": {"text": "SQL injection"},
+            "level": "error",
+            "ruleId": "r1",
+            "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "fpA"},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": "bad/db.py"},
+                "region": {"startLine": 12, "startColumn": 3,
+                           "snippet": {"text": "execute(q)"},
+                           "sourceLanguage": "python"}}}],
+        }
+        base.update(over)
+        return base
+
+    def test_marker_and_title_present(self):
+        title, body = gitlab_mr.build_issue(self._result(), {"id": "r1"})
+        self.assertIn("glog-fingerprint: fpA", body)
+        self.assertIn("SQL injection", title)
+        self.assertIn("bad/db.py:12", title)
+
+    def test_severity_word_and_score(self):
+        _, body = gitlab_mr.build_issue(
+            self._result(), {"id": "r1", "properties": {"security-severity": "9.8"}})
+        self.assertIn("error (9.8)", body)
+
+    def test_severity_word_only(self):
+        _, body = gitlab_mr.build_issue(self._result(level="warning"), {"id": "r1"})
+        self.assertIn("**Severity:** warning", body)
+
+    def test_cwe_array_and_string_both_work(self):
+        _, b1 = gitlab_mr.build_issue(self._result(),
+                                      {"id": "r1", "properties": {"cwe": [{"id": "CWE-89"}]}})
+        self.assertIn("CWE-89", b1)
+        _, b2 = gitlab_mr.build_issue(self._result(),
+                                      {"id": "r1", "properties": {"cwe": "CWE-89"}})
+        self.assertIn("CWE-89", b2)
+
+    def test_snippet_rendered(self):
+        _, body = gitlab_mr.build_issue(self._result(), {"id": "r1"})
+        self.assertIn("```python", body)
+        self.assertIn("execute(q)", body)
+
+
+class ParseProgressTests(unittest.TestCase):
+    TRIAGED = {"runs": [{"results": [
+        {"message": {"text": "Hardcoded password"},
+         "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "fpA"}},
+        {"message": {"text": "Path traversal"},
+         "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "fpB"}},
+    ]}]}
+
+    def test_applied_groups_and_fingerprints(self):
+        lines = [
+            '{"file": "bad/db_init.py", "status": "applied", "identities": ["fpA"],'
+            ' "finding_outcomes": {"fpA": "applied"}}',
+            '{"file": "bad/db.py", "status": "reverted", "identities": ["fpB"],'
+            ' "finding_outcomes": {"fpB": "reverted"}}',
+        ]
+        groups, fixed, reverted = gitlab_mr.parse_progress(lines, self.TRIAGED)
+        self.assertEqual(groups, [("bad/db_init.py", "Hardcoded password")])
+        self.assertEqual(fixed, {"fpA"})
+        self.assertEqual(reverted, {"fpB"})
+
+    def test_fallback_to_identities_when_outcomes_missing(self):
+        lines = ['{"file": "a.py", "status": "applied", "identities": ["fpX"]}']
+        groups, fixed, _ = gitlab_mr.parse_progress(lines, None)
+        self.assertEqual(fixed, {"fpX"})
+        self.assertEqual(groups[0][0], "a.py")
+        self.assertTrue(groups[0][1].startswith("security fixes in a.py"))
+
+    def test_multiple_fps_get_more_suffix(self):
+        triaged = {"runs": [{"results": [
+            {"message": {"text": "A"}, "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "p1"}},
+            {"message": {"text": "B"}, "partialFingerprints": {gitlab_mr.PFP_CODE_KEY: "p2"}},
+        ]}]}
+        lines = ['{"file": "a.py", "status": "applied", "identities": ["p1", "p2"],'
+                 ' "finding_outcomes": {"p1": "applied", "p2": "applied"}}']
+        groups, fixed, _ = gitlab_mr.parse_progress(lines, triaged)
+        self.assertEqual(fixed, {"p1", "p2"})
+        self.assertIn("(+1 more)", groups[0][1])
+
+    def test_blank_and_broken_lines_skipped(self):
+        groups, fixed, reverted = gitlab_mr.parse_progress(
+            ["", "not json", '{"file": "a.py", "status": "reverted", "identities": ["r"]}'], None)
+        self.assertEqual(groups, [])
+        self.assertEqual(reverted, {"r"})
+
+
+class SweepCommitTests(unittest.TestCase):
+    def test_manifest_only_is_deps(self):
+        self.assertIn("chore(deps)", gitlab_mr.sweep_commit_message(
+            ["package.json", "package-lock.json"]))
+
+    def test_source_present_is_security(self):
+        self.assertIn("fix(security)", gitlab_mr.sweep_commit_message(
+            ["package.json", "app/server.js"]))
+
+    def test_maven_manifest(self):
+        self.assertIn("chore(deps)", gitlab_mr.sweep_commit_message(
+            ["webgoat-server/pom.xml"]))
+
+    def test_empty_is_security(self):
+        self.assertIn("fix(security)", gitlab_mr.sweep_commit_message([]))
+
+
+class DepBuildExclusionTests(unittest.TestCase):
+    def test_venv_and_node_modules_are_excluded(self):
+        self.assertTrue(gitlab_mr._is_dep_build(".venv/bin/activate"))
+        self.assertTrue(gitlab_mr._is_dep_build("app/node_modules/react/index.js"))
+        self.assertTrue(gitlab_mr._is_dep_build("webgoat/target/classes/X.class"))
+        self.assertTrue(gitlab_mr._is_dep_build(".glog/glog-scan.sarif"))
+
+    def test_source_and_manifest_are_kept(self):
+        self.assertFalse(gitlab_mr._is_dep_build("bad/db.py"))
+        self.assertFalse(gitlab_mr._is_dep_build("package.json"))
+        self.assertFalse(gitlab_mr._is_dep_build("src/main/java/A.java"))
+
+    def test_add_pathspecs_carry_exclusions(self):
+        specs = gitlab_mr.build_add_pathspecs()
+        self.assertEqual(specs[:4], ["-A", "--ignore-errors", "--", "."])
+        self.assertIn(":(exclude).glog", specs)
+        self.assertIn(":(exclude,glob).venv/**", specs)
+        self.assertIn(":(exclude,glob)target/**", specs)
+        self.assertIn(":(exclude,glob)**/node_modules/**", specs)
+        # a manifest is never excluded
+        self.assertTrue(all("package.json" not in s for s in specs))
+
+
+if __name__ == "__main__":
+    unittest.main()
