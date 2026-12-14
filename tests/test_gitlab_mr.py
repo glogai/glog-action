@@ -173,5 +173,25 @@ class DepBuildExclusionTests(unittest.TestCase):
         self.assertTrue(all("package.json" not in s for s in specs))
 
 
+class StaleBranchRetryTests(unittest.TestCase):
+    """Gitaly's branch cache can 400 a just-pushed ref with 'source_branch ...
+    does not exist'; only that answer is retryable."""
+
+    def test_stale_branch_400_is_retryable(self):
+        self.assertTrue(gitlab_mr._is_stale_branch_400(
+            400, {"message": {"source_branch": ["does not exist"]}}))
+
+    def test_other_400_is_not_retryable(self):
+        self.assertFalse(gitlab_mr._is_stale_branch_400(
+            400, {"message": {"target_branch": ["does not exist"]}}))
+        self.assertFalse(gitlab_mr._is_stale_branch_400(
+            400, {"message": "title already taken"}))
+
+    def test_non_400_is_not_retryable(self):
+        self.assertFalse(gitlab_mr._is_stale_branch_400(
+            401, {"message": {"source_branch": ["does not exist"]}}))
+        self.assertFalse(gitlab_mr._is_stale_branch_400(409, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -214,6 +214,16 @@ def parse_progress(progress_lines, triaged_sarif):
     return fix_groups, fixed_fps, reverted_fps
 
 
+def _is_stale_branch_400(code: int, payload) -> bool:
+    """True for GitLab's misleading "source_branch does not exist" 400, which
+    the branch cache can return for a ref that was pushed seconds ago and that
+    verifiably exists. Only that specific answer is retryable; every other 4xx
+    is a real rejection and must not be retried."""
+    if code != 400:
+        return False
+    msg = str(payload).lower()
+    return "source_branch" in msg and "does not exist" in msg
+
 def sweep_commit_message(staged_paths) -> str:
     """One remaining-change commit: deps wording if every staged file is a
     manifest/lockfile, generic security wording otherwise."""
@@ -467,11 +477,21 @@ def run(repo_dir, base_url, token, project_id, run_id, target, *,
                   "glogai/glog-action (each fix verified by the remediation gate; " \
                   "reverted fixes never enter this diff).\n"
 
-    code, mr = client.request("POST", "/merge_requests", {
-        "source_branch": branch, "target_branch": base,
-        "title": f"Glog.AI security remediation ({base})",
-        "description": mr_body,
-    })
+    # GitLab validates merge-request branches through Gitaly's branch cache:
+    # a ref pushed seconds ago can still answer "does not exist" (observed on
+    # CE 19.6 - the push succeeded, the ref exists, the MR POST 400s). Retry
+    # with backoff until the cache catches up; a different 4xx is real.
+    code, mr = 0, {}
+    for attempt in range(8):
+        if attempt:
+            time.sleep(5 * attempt)
+        code, mr = client.request("POST", "/merge_requests", {
+            "source_branch": branch, "target_branch": base,
+            "title": f"Glog.AI security remediation ({base})",
+            "description": mr_body,
+        })
+        if code in (200, 201) or not _is_stale_branch_400(code, mr):
+            break
     if code not in (200, 201):
         log(f"MR create failed ({code}): {mr}")
         return {"issues_created": created_iids, "mr": None}
