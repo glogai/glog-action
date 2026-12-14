@@ -172,6 +172,17 @@ class DepBuildExclusionTests(unittest.TestCase):
         # a manifest is never excluded
         self.assertTrue(all("package.json" not in s for s in specs))
 
+    def test_fetched_driver_dir_is_never_committed(self):
+        # the template fetches glog.sh + siblings into .glog-bin/ inside the
+        # checkout; an observed sweep commit shipped them into the MR.
+        self.assertTrue(gitlab_mr._is_dep_build(".glog-bin/glog.sh"))
+        self.assertTrue(gitlab_mr._is_dep_build(".glog-bin/pr_body.py"))
+        self.assertTrue(gitlab_mr._is_dep_build(".glog-deps.sh"))
+        self.assertFalse(gitlab_mr._is_dep_build("src/glog_helper.py"))
+        # a real source file that shares a name with a build dir still lands
+        self.assertFalse(gitlab_mr._is_dep_build("scripts/env"))
+        self.assertFalse(gitlab_mr._is_dep_build("packaging/build"))
+
 
 class StaleBranchRetryTests(unittest.TestCase):
     """Gitaly's branch cache can 400 a just-pushed ref with 'source_branch ...

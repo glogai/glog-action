@@ -295,15 +295,17 @@ def _run_git(args, cwd=None):
 # reachability and SCA accurate, but they are never part of a remediation
 # commit - and not every scanned project gitignores them, so the sweep commit
 # has to exclude them explicitly rather than trust .gitignore.
-DEP_BUILD_DIRS = (".glog", ".venv", "venv", "env", "node_modules", "target",
+DEP_BUILD_DIRS = (".glog", ".glog-bin", ".glog-deps.sh", ".venv", "venv", "env", "node_modules", "target",
                   "__pycache__", ".m2", ".gradle", "build", "dist", ".tox",
                   ".pytest_cache", ".mypy_cache", ".eggs")
 
 
 def _is_dep_build(path: str) -> bool:
-    if path.startswith(".glog/"):
+    if path.startswith(".glog/") or path in DEP_BUILD_DIRS:
         return True
-    return any(seg in DEP_BUILD_DIRS for seg in path.split("/")[:-1])
+    segs = path.split("/")
+    return (any(seg in DEP_BUILD_DIRS for seg in segs[:-1])
+            or (segs[-1] in DEP_BUILD_DIRS and segs[-1].startswith(".")))
 
 
 def build_add_pathspecs():
