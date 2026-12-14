@@ -1,0 +1,131 @@
+# Full Glog.AI pipeline for GitLab CI: SAST (+secrets), full SCA (SBOM, CBOM,
+# VEX reachability, supply-chain), AI remediation through the glog-server LLM
+# relay, verified dependency upgrades, and the issue/MR correlation layer
+# (one commit per gate-verified fix, `Closes #N` lines, lifecycle labels).
+#
+# The driver scripts are fetched from glogai/glog-action at $GLOG_REF, so a
+# project never carries a vendored copy that can drift; pin $GLOG_REF to a
+# commit SHA for reproducible runs.
+#
+# Minimal project setup (all three keys are project CI variables, GLOG_TOKEN
+# masked):  GLOG_TOKEN, GITLAB_PAT (a project access token with api +
+# write_repository scopes - never a personal root token), GLOG_LANG,
+# GLOG_IGNORE, GLOG_JOB_IMAGE and GLOG_DEPS_BEFORE:
+#
+#   include:
+#     - remote: "https://raw.githubusercontent.com/glogai/glog-action/v1/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
+#   variables:
+#     GLOG_LANG: "python,secrets"
+#     GLOG_IGNORE: "__pycache__,payloads"
+#     GLOG_JOB_IMAGE: "python:3.12-slim"
+#     GLOG_DEPS_BEFORE: |
+#       python3 -m venv .venv && . .venv/bin/activate && pip install -q -r requirements.txt
+#
+# Two stages, not one 3h job: a relay blip or an MR-cache hiccup then re-runs
+# only `glog-remediate` (which consumes the scan's .glog artifacts) instead of
+# paying for the whole scan again. The remediation gate runs the project's
+# build/tests to verify each fix, so the dependency install also runs in the
+# second stage - keep it cache-backed (see GLOG_CACHE_DIR / the runner README).
+#
+# Runner requirements (see the GitLab README in this directory): docker
+# executor with privileged = true and /var/run/docker.sock mounted; job
+# images with git + curl (docker-cli and python3 are installed here when the
+# image lacks them); plan ~8 GB of RAM per concurrent job.
+
+stages: [glog-scan, glog-remediate]
+
+variables:
+  GLOG_REF: "v1"
+  GLOG_RAW_BASE: "https://raw.githubusercontent.com/glogai/glog-action"
+  GLOG_REGISTRY: "ghcr.io/glogai/"
+  GLOG_CLIENT: "test"
+  GLOG_ENV: "dev"
+  GLOG_JOB_IMAGE: "python:3.12-slim"
+  GLOG_LANG: "python,secrets"
+  GLOG_IGNORE: ""
+  GLOG_MIN_SEVERITY: "LOW"
+  GLOG_REMEDIATE: "true"
+  GLOG_REMEDIATE_MAX_FINDINGS: ""
+  GLOG_MR_MAX_ISSUES: "10"
+  # Runner-side mount for tool caches (see README); harmless when absent.
+  GLOG_CACHE_DIR: "/glog-cache"
+  PIP_CACHE_DIR: "$GLOG_CACHE_DIR/pip"
+  npm_config_cache: "$GLOG_CACHE_DIR/npm"
+  MAVEN_OPTS: "-Dmaven.repo.local=$GLOG_CACHE_DIR/m2 -Dmaven.artifact.threads=8"
+  GIT_DEPTH: "0"
+  GLOG_MIN_FREE_GB: "0"
+
+.glog-driver:
+  image: $GLOG_JOB_IMAGE
+  timeout: 3h
+  # Per-project serialisation only; total concurrency is the runner's
+  # `concurrent` budget, which is the RAM-correct knob (a global
+  # resource_group across projects turns a fleet into a queue).
+  resource_group: glog-$CI_PROJECT_ID
+  before_script:
+    - |
+      if ! command -v docker >/dev/null 2>&1; then
+        (apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli curl ca-certificates git python3 >/dev/null 2>&1) \
+          || (curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz" | tar xz -C /tmp && install -m0755 /tmp/docker/docker /usr/local/bin/docker)
+      fi
+    - command -v python3 >/dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null)
+    - docker info --format 'docker server={{.ServerVersion}}'
+    - mkdir -p .glog-bin
+    - |
+      for f in glog.sh images.env pr_body.py sca_cli_fetch.py rebuild_client.py gitlab_mr.py; do
+        curl -fsSL "$GLOG_RAW_BASE/$GLOG_REF/$f" -o ".glog-bin/$f"
+      done
+    # Project dependency install (reachability for the scan, build/test for
+    # the remediation gate). Written to a file and executed, so the variable
+    # holds plain shell (one statement per line) - no quoting games and no
+    # reliance on runner-side raw expansion, which bash rewrites ($$ = PID).
+    - |
+      if [ -n "${GLOG_DEPS_BEFORE:-}" ]; then
+        printf '%s\n' "$GLOG_DEPS_BEFORE" > .glog-deps.sh
+        bash .glog-deps.sh
+      fi
+
+glog-scan:
+  extends: .glog-driver
+  stage: glog-scan
+  script:
+    - bash .glog-bin/glog.sh clean --path "$CI_PROJECT_DIR"
+    - >
+      bash .glog-bin/glog.sh scan --path "$CI_PROJECT_DIR"
+      --registry "$GLOG_REGISTRY" --lang "$GLOG_LANG" --ignore "${GLOG_IGNORE:+$GLOG_IGNORE,}.glog-bin"
+      --client "$GLOG_CLIENT" --env "$GLOG_ENV"
+      --upload --inventory --sbom --vex --cbom
+      --supply-chain --supply-chain-format both
+  artifacts:
+    when: always
+    paths:
+      - .glog/
+    expire_in: 2 weeks
+
+glog-remediate:
+  extends: .glog-driver
+  stage: glog-remediate
+  needs: ["glog-scan"] # brings the .glog/ scan artifacts (SARIF included)
+  rules:
+    - if: $GLOG_REMEDIATE == "false"
+      when: never
+    - when: on_success
+  script:
+    - >
+      bash .glog-bin/glog.sh remediate --path "$CI_PROJECT_DIR"
+      --registry "$GLOG_REGISTRY" --client "$GLOG_CLIENT" --env "$GLOG_ENV"
+      --remediation-mode local --remediate-deps
+      --remediate-min-severity "$GLOG_MIN_SEVERITY"
+      ${GLOG_REMEDIATE_MAX_FINDINGS:+--remediate-max-findings "$GLOG_REMEDIATE_MAX_FINDINGS"}
+    # The porter talks to the instance over the same name the runner clone
+    # uses; CI_SERVER_HOST/PORT are right for jobs on the instance's network.
+    - |
+      if [ -z "${GITLAB_BASE_URL:-}" ]; then
+        export GITLAB_BASE_URL="http://${CI_SERVER_HOST}:${CI_SERVER_PORT}"
+      fi
+    - python3 .glog-bin/gitlab_mr.py --dir "$CI_PROJECT_DIR"
+  artifacts:
+    when: always
+    paths:
+      - .glog/
+    expire_in: 2 weeks
