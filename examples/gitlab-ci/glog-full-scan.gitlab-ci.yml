@@ -92,7 +92,7 @@ glog-scan:
     - bash .glog-bin/glog.sh clean --path "$CI_PROJECT_DIR"
     - >
       bash .glog-bin/glog.sh scan --path "$CI_PROJECT_DIR"
-      --registry "$GLOG_REGISTRY" --lang "$GLOG_LANG" --ignore "$GLOG_IGNORE"
+      --registry "$GLOG_REGISTRY" --lang "$GLOG_LANG" --ignore "${GLOG_IGNORE:+$GLOG_IGNORE,}.glog-bin"
       --client "$GLOG_CLIENT" --env "$GLOG_ENV"
       --upload --inventory --sbom --vex --cbom
       --supply-chain --supply-chain-format both

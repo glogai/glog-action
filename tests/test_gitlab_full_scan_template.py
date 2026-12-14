@@ -116,6 +116,12 @@ class StageScriptTests(unittest.TestCase):
         self.assertIn("${GLOG_REMEDIATE_MAX_FINDINGS:+--remediate-max-findings",
                       self.fix)
 
+    def test_scan_ignores_the_fetched_driver_dir(self):
+        # the driver lands in .glog-bin/ inside the checkout; scanning it
+        # produces findings about glog's own scripts (observed: two issues
+        # opened against gitlab_mr.py itself).
+        self.assertIn('--ignore "${GLOG_IGNORE:+$GLOG_IGNORE,}.glog-bin"', self.scan)
+
     def test_cache_dirs_flow_from_one_variable(self):
         v = self.doc["variables"]
         for key in ("PIP_CACHE_DIR", "npm_config_cache", "MAVEN_OPTS"):
