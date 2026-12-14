@@ -76,9 +76,14 @@ variables:
         curl -fsSL "$GLOG_RAW_BASE/$GLOG_REF/$f" -o ".glog-bin/$f"
       done
     # Project dependency install (reachability for the scan, build/test for
-    # the remediation gate). Raw-expanded: write it exactly as you would type
-    # it, one statement per line.
-    - $$GLOG_DEPS_BEFORE
+    # the remediation gate). Written to a file and executed, so the variable
+    # holds plain shell (one statement per line) - no quoting games and no
+    # reliance on runner-side raw expansion, which bash rewrites ($$ = PID).
+    - |
+      if [ -n "${GLOG_DEPS_BEFORE:-}" ]; then
+        printf '%s\n' "$GLOG_DEPS_BEFORE" > .glog-deps.sh
+        bash .glog-deps.sh
+      fi
 
 glog-scan:
   extends: .glog-driver

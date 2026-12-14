@@ -104,9 +104,13 @@ class StageScriptTests(unittest.TestCase):
         self.assertIn("GITLAB_BASE_URL", self.fix)
         self.assertIn("CI_SERVER_HOST", self.fix)
 
-    def test_deps_hook_is_raw_expanded_in_the_shared_job(self):
+    def test_deps_hook_executes_through_a_file_in_the_shared_job(self):
+        # $$VAR raw expansion is unreliable (bash rewrites $$ as the PID),
+        # so the hook is written to .glog-deps.sh and executed.
         before = "\n".join(self.doc[".glog-driver"]["before_script"])
-        self.assertIn("$$GLOG_DEPS_BEFORE", before)
+        self.assertIn('printf \'%s\n' "$GLOG_DEPS_BEFORE" > .glog-deps.sh', before)
+        self.assertIn("bash .glog-deps.sh", before)
+        self.assertNotIn("$$GLOG_DEPS_BEFORE", before)
 
     def test_optional_max_findings_flag_uses_shell_expansion(self):
         self.assertIn("${GLOG_REMEDIATE_MAX_FINDINGS:+--remediate-max-findings",
