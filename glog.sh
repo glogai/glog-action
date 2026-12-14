@@ -1361,9 +1361,20 @@ for cmd in "${COMMANDS[@]}"; do
       fi
       run_remediation "$(cd "$PROJECT_PATH" && pwd)" "$REGISTRY"
       if [[ "$REMEDIATE_DEPS" == "true" ]]; then
-        run_deps_remediation "$(cd "$PROJECT_PATH" && pwd)" "$REGISTRY"
+        _rem_proj="$(cd "$PROJECT_PATH" && pwd)"
+        # --remediate-deps is documented to run the oss (dependency) stage
+        # when needed, but the queue that usually adds it lives in the scan
+        # branch - a standalone "remediate" (the staged-CI pattern) used to
+        # skip dependency fixes outright because no sca-findings.json
+        # existed. Produce the sidecar here when it is missing.
+        if [[ ! -s "$_rem_proj/.glog/sca-findings.json" ]]; then
+          echo "Dependency remediation: .glog/sca-findings.json missing; running the oss stage..."
+          verify_images "$REGISTRY" oss
+          scan_lang "oss" "$_rem_proj" "$IGNORE" "$CLIENT" "$ENV" "$REGISTRY" "$SARIF_FORMAT_TYPE" "false" "$PRIVACY_TIER" "$GLOG_API_URL"
+        fi
+        run_deps_remediation "$_rem_proj" "$REGISTRY"
       fi
-      render_pr_body "$(cd "$PROJECT_PATH" && pwd)"
+      render_pr_body "$_rem_proj"
       ;;
     clean)
       echo "Cleaning .glog directory in $PROJECT_PATH..."
