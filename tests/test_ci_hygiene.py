@@ -23,6 +23,7 @@ class UnitTestWorkflowTests(unittest.TestCase):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("python -m unittest discover -s tests", text)
         self.assertIn("pull_request", text)
+        self.assertIn("pip install --upgrade pip PyYAML", text)
 
 
 class TemplatePinGuidanceTests(unittest.TestCase):
