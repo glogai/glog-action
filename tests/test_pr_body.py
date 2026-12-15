@@ -122,12 +122,99 @@ class PrBodyTests(unittest.TestCase):
         text = self.render()
         self.assertNotIn("Formatted SQL query", text.split("## Library upgrades")[0].split("## Fixed findings")[1])
 
+    def test_summary_reconciles_reported_fingerprints_with_rendered_fixes(self) -> None:
+        summary_path = self.glog / "glog-ai-remediation.json"
+        payload = json.loads(summary_path.read_text(encoding="utf-8"))
+        payload["counts"].update({"findings_fixed": 3, "fix_reverted_by_gate": 1})
+        summary_path.write_text(json.dumps(payload), encoding="utf-8")
+        triaged = {
+            "runs": [{
+                "results": [
+                    {
+                        "message": {"text": "Hardcoded admin password in seed"},
+                        "ruleId": "r1",
+                        "ruleIndex": 0,
+                        "partialFingerprints": {"glog-pfp-ruleFileCode/v1": fp},
+                        "properties": {"glog-severity": "high"},
+                        "locations": [{
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": "bad/db_init.py"},
+                                "region": {"startLine": 12},
+                            }
+                        }],
+                    }
+                    for fp in ("fpA", "fpB", "fpC")
+                ],
+                "tool": {"driver": {"name": "Glog.AI", "rules": [
+                    {"id": "r1", "properties": {"security-severity": "9.8"}},
+                ]}},
+            }]
+        }
+        (self.glog / "glog-ai-triaged.sarif").write_text(json.dumps(triaged), encoding="utf-8")
+        (self.glog / "glog-ai-remediation-progress.jsonl").write_text("\n".join([
+            json.dumps({"file": "bad/db_init.py", "status": "applied",
+                        "identities": ["fpA", "fpB", "fpC"],
+                        "finding_outcomes": {"fpA": "applied", "fpB": "applied", "fpC": "applied"}}),
+        ]) + "\n", encoding="utf-8")
+        text = self.render()
+        self.assertIn("| code findings fixed in this PR | 1 |", text)
+        self.assertIn("| gate-verified finding fingerprints | 3 |", text)
+        self.assertIn("| unique rendered fixed findings | 1 |", text)
+
+    def test_summary_shows_considered_and_excluded_findings(self) -> None:
+        summary_path = self.glog / "glog-ai-remediation.json"
+        payload = json.loads(summary_path.read_text(encoding="utf-8"))
+        payload["counts"].update({"input_findings": 10, "considered": 4,
+                                  "excluded_by_filter": 6})
+        summary_path.write_text(json.dumps(payload), encoding="utf-8")
+        text = self.render()
+        self.assertIn("| code findings considered for fix | 4 |", text)
+        self.assertIn("| code findings excluded before fix | 6 |", text)
+
     def test_service_internals_never_render(self) -> None:
         text = self.render()
         for forbidden in ("relay.internal", "secret/model-x", "ledger",
                           "2997", "GLOG_TOKEN", "/app/.glog", "glog-ai-",
                           "semantic-review", "pattern-absent", "verification gate"):
             self.assertNotIn(forbidden, text)
+
+    def test_long_fixed_list_includes_more_suffix(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="glog-pr-body-trunc-") as tmp:
+            glog = Path(tmp) / ".glog"
+            glog.mkdir()
+            results = []
+            identities = []
+            for idx in range(51):
+                fp = f"fp{idx}"
+                identities.append(fp)
+                results.append({
+                    "message": {"text": f"Finding {idx}"},
+                    "ruleId": "r1", "ruleIndex": 0,
+                    "partialFingerprints": {"glog-pfp-ruleFileCode/v1": fp},
+                    "properties": {"glog-severity": "high"},
+                    "locations": [{"physicalLocation": {
+                        "artifactLocation": {"uri": f"src/file{idx:03d}.py"},
+                        "region": {"startLine": idx + 1}}}]}
+            )
+            triaged = {
+                "runs": [{
+                    "results": results,
+                    "tool": {"driver": {"name": "Glog.AI", "rules": [
+                        {"id": "r1", "properties": {"security-severity": "9.8"}},
+                    ]}},
+                }],
+            }
+            (glog / "glog-ai-triaged.sarif").write_text(json.dumps(triaged), encoding="utf-8")
+            (glog / "glog-ai-remediation-progress.jsonl").write_text(json.dumps({
+                "file": "src", "status": "applied", "identities": identities,
+                "finding_outcomes": {fp: "applied" for fp in identities}}) + "\n",
+                encoding="utf-8")
+            (glog / "glog-ai-remediation.json").write_text(json.dumps({
+                "counts": {"input_findings": 51, "considered": 51, "findings_fixed": 51}}),
+                encoding="utf-8")
+            text = pr_body.render(glog, repo="acme/app", run_id="42", server="")
+            self.assertIn("| code findings fixed in this PR | 51 |", text)
+            self.assertIn("and 1 more (see the scan artifacts)", text)
 
     def test_empty_dir_renders_a_minimal_body(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

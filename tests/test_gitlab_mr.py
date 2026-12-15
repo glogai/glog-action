@@ -247,5 +247,51 @@ class MergeRequestPipelineGuardTests(unittest.TestCase):
             self.assertEqual(rc, 3)
 
 
+class CountReconciliationTests(unittest.TestCase):
+    def test_linked_issues_count_note_when_counts_mismatch(self):
+        body = "## Summary\n\n| code findings fixed in this PR | 2 |\n"
+        out = gitlab_mr._append_linked_issues(
+            body, [1, 2, 3], gitlab_mr._rendered_fixed_count(body))
+        self.assertIn("- Closes #1", out)
+        self.assertIn("Count note", out)
+        self.assertIn("unique rendered fix(es)", out)
+        self.assertIn("closes 3 gate-verified finding fingerprint(s)", out)
+
+    def test_linked_issues_no_note_when_counts_match(self):
+        body = "## Summary\n\n| code findings fixed in this PR | 3 |\n"
+        out = gitlab_mr._append_linked_issues(
+            body, [1, 2, 3], gitlab_mr._rendered_fixed_count(body))
+        self.assertIn("- Closes #1", out)
+        self.assertNotIn("Count note", out)
+
+
+class StaleReadyLabelTests(unittest.TestCase):
+    def test_cleanup_stale_ready_relabels_old_fingerprints(self):
+        class Client:
+            def __init__(self):
+                self.ensured = []
+
+            def list_issues(self, labels=None, state="opened"):
+                self.labels = labels
+                self.state = state
+                return [
+                    {"iid": 1, "description": "glog-fingerprint: fp1", "labels": ["glog-fix-ready"]},
+                    {"iid": 2, "description": "glog-fingerprint: fp2", "labels": ["glog-fix-ready"]},
+                ]
+
+            def ensure_label(self, name, color):
+                self.ensured.append(name)
+
+        client = Client()
+        with mock.patch.object(gitlab_mr, "_relabel") as relabel:
+            cleaned = gitlab_mr._cleanup_stale_fix_ready(client, {"fp1"})
+        self.assertEqual(client.labels, "glog-fix-ready")
+        self.assertEqual(client.state, "opened")
+        self.assertEqual(cleaned, 1)
+        self.assertEqual(client.ensured, ["glog-fix-pending"])
+        relabel.assert_called_once_with(
+            client, 2, add=["glog-fix-pending"], remove=["glog-fix-ready"])
+
+
 if __name__ == "__main__":
     unittest.main()
