@@ -185,13 +185,19 @@ class SpaceGuardTests(unittest.TestCase):
     def test_every_run_writes_a_disk_report(self) -> None:
         result = self.scan()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # The report is always emitted on stdout; the .glog/disk-usage.txt
+        # copy is a diagnostic and is pruned from the curated .glog/ contract
+        # (GLOG_KEEP_OPTIONAL=true keeps it).
+        self.assertIn("Disk report:", result.stdout)
+        self.assertFalse((self.project / ".glog" / "disk-usage.txt").exists())
+        kept = self.scan(env={"GLOG_KEEP_OPTIONAL": "true"})
+        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
         report = self.project / ".glog" / "disk-usage.txt"
         self.assertTrue(report.exists())
         body = report.read_text()
         self.assertIn("stages:", body)
         self.assertIn("free at start:", body)
         self.assertIn("glog images on disk:", body)
-        self.assertIn("Disk report:", result.stdout)
 
 
 if __name__ == "__main__":

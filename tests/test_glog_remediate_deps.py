@@ -15,17 +15,18 @@ from pathlib import Path
 
 GLOG_SH = Path(__file__).resolve().parent.parent / "glog.sh"
 
+CASE_RE = re.compile(r"(^    remediate\)" + "\n.*?^      ;;)", re.M | re.S)
+
 
 class StandaloneRemediateDepsTests(unittest.TestCase):
     def setUp(self):
         text = GLOG_SH.read_text(encoding="utf-8")
-        m = re.search(r"^    remediate\)
-(.*?)^      ;;", text, re.M | re.S)
+        m = CASE_RE.search(text)
         self.assertIsNotNone(m, "remediate case missing")
         self.case = m.group(1)
 
     def test_deps_branch_regenerates_the_sidecar(self):
-        self.assertIn('.glog/sca-findings.json', self.case)
+        self.assertIn(".glog/sca-findings.json", self.case)
         self.assertIn('scan_lang "oss"', self.case)
         self.assertIn('verify_images "$REGISTRY" oss', self.case)
 
@@ -35,7 +36,12 @@ class StandaloneRemediateDepsTests(unittest.TestCase):
 
     def test_remediation_still_runs_first(self):
         self.assertLess(self.case.index("run_remediation"),
-                        self.case.index("scan_lang \"oss\""))
+                        self.case.index('scan_lang "oss"'))
+
+    def test_rem_proj_bound_before_the_deps_branch(self):
+        # set -u: render_pr_body uses $_rem_proj even without --remediate-deps
+        self.assertLess(self.case.index('_rem_proj="$('),
+                        self.case.index('"$REMEDIATE_DEPS"'))
 
 
 if __name__ == "__main__":
