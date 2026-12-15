@@ -1407,9 +1407,9 @@ for cmd in "${COMMANDS[@]}"; do
       if [[ " ${COMMANDS[*]} " == *" scan "* && "$REMEDIATE" == "true" ]]; then
         continue
       fi
-      run_remediation "$(cd "$PROJECT_PATH" && pwd)" "$REGISTRY"
+      _rem_proj="$(cd "$PROJECT_PATH" && pwd)"
+      run_remediation "$_rem_proj" "$REGISTRY"
       if [[ "$REMEDIATE_DEPS" == "true" ]]; then
-        _rem_proj="$(cd "$PROJECT_PATH" && pwd)"
         # --remediate-deps is documented to run the oss (dependency) stage
         # when needed, but the queue that usually adds it lives in the scan
         # branch - a standalone "remediate" (the staged-CI pattern) used to
