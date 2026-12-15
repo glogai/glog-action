@@ -85,6 +85,18 @@ second stage instead of paying for the whole scan again. The gate runs the
 project's build/tests to verify each fix, so `GLOG_DEPS_BEFORE` executes in
 both stages - keep it cache-backed.
 
+## What lands in `.glog/`
+
+`glog.sh` curates `.glog/` to the contract the pipeline reads back - merged
+scan SARIF, triaged SARIF (the issue/PR fingerprint join), remediation
+summaries + progress, dependency outcomes, SCA artifacts (SBOM, CBOM, VEX,
+`sca-findings.json`, supply-chain), the human report, and the rendered PR
+body. Scanner logs, false-positive dumps, rejected/accepted patch scratch
+(the remediation branch already carries the changes), resolver/dependency
+intermediates, raw per-stage SARIF, and stage working directories are pruned
+by default. Set the `GLOG_KEEP_OPTIONAL=true` CI variable to keep the full
+diagnostic set - do that when auditing a gate revert or a triage demotion.
+
 ## Troubleshooting (all observed on live CE 19.6 pipelines)
 
 | symptom | cause | fix |

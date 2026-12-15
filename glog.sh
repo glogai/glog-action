@@ -255,6 +255,54 @@ PY
 # Otherwise GLOG_LLM_BASE_URL / GLOG_LLM_MODEL / GLOG_LLM_API_KEY name an
 # OpenAI-compatible endpoint directly. The OpenCode transport is gscan.sh only:
 # it needs an OpenCode credential store on the host.
+# --- .glog output hygiene ------------------------------------------------------
+# .glog/ carries a curated contract that other steps read back: the merged
+# scan SARIF and triaged SARIF (the join key for issues/PR linking), the
+# remediation summaries and progress, the SCA artifacts (SBOM/CBOM/VEX/
+# sca-findings/supply-chain), and the rendered PR body. Everything else it
+# receives is per-run diagnostics that nothing reads back: scanner logs, the
+# false-positive dumps, rejected-patch scratch, the accepted patches (the
+# remediation branch already carries every applied change), resolver/
+# dependency intermediates, and per-stage working directories. Drop them by
+# default; GLOG_KEEP_OPTIONAL=true keeps the full set (triaging a gate
+# decision or an FP demotion wants the false-positive SARIF and logs).
+glog_prune_optional() {
+  local dir="$1/.glog"
+  [[ -d "$dir" ]] || return 0
+  if [[ "${GLOG_KEEP_OPTIONAL:-}" == "true" ]]; then
+    echo "GLOG_KEEP_OPTIONAL=true: keeping the full diagnostic set in .glog/."
+    return 0
+  fi
+  local pruned=0 f d
+  for f in \
+    "$dir"/*.log \
+    "$dir"/glog-ai-false-positive.sarif \
+    "$dir"/glog-false-positive.sarif \
+    "$dir"/glog-ai-rejected.patch \
+    "$dir"/glog-deps-rejected.patch \
+    "$dir"/glog-ai-remediation.patch \
+    "$dir"/glog-deps-remediation.patch \
+    "$dir"/glog-scan.json \
+    "$dir"/sbom.gaps.json \
+    "$dir"/supply-chain-cache.json \
+    "$dir"/disk-usage.txt \
+    "$dir"/java-app.atom \
+    "$dir"/java-reachables.slices.json \
+    "$dir"/java-usages.slices.json; do
+    [[ -e "$f" ]] && rm -f "$f" && pruned=$((pruned+1))
+  done
+  # Raw per-stage SARIF (glog-scan-<stage>-<timestamp>.sarif); the merged
+  # glog-scan.sarif does not match the pattern and is always kept.
+  for f in "$dir"/glog-scan-*.sarif; do
+    [[ -e "$f" ]] && rm -f "$f" && pruned=$((pruned+1))
+  done
+  for d in "$dir"/oss "$dir"/vex-reports; do
+    [[ -d "$d" ]] && rm -rf "$d" && pruned=$((pruned+1))
+  done
+  [[ "$pruned" -gt 0 ]] && echo "Pruned $pruned diagnostic-only file(s) from .glog/ (set GLOG_KEEP_OPTIONAL=true to keep them)."
+  return 0
+}
+
 run_remediation() {
   local path="$1" registry="$2"
   local image_name="${GLOG_SCAN_IMAGE_REMEDIATION_REMEDIATION}"
@@ -1375,6 +1423,7 @@ for cmd in "${COMMANDS[@]}"; do
         run_deps_remediation "$_rem_proj" "$REGISTRY"
       fi
       render_pr_body "$_rem_proj"
+      glog_prune_optional "$_rem_proj"
       ;;
     clean)
       echo "Cleaning .glog directory in $PROJECT_PATH..."
@@ -1534,6 +1583,7 @@ for cmd in "${COMMANDS[@]}"; do
          fi
          render_pr_body "$PROJECT_PATH"
        fi
+       glog_prune_optional "$PROJECT_PATH"
        if [[ "$SBOM_GATE_FAILED" == "true" ]]; then
          echo "Exiting 3 because the SBOM quality gate failed (artifacts were still written to .glog/)." >&2
          exit 3
