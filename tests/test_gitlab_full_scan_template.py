@@ -52,6 +52,18 @@ class TemplateStructureTests(unittest.TestCase):
         self.assertTrue(any(r.get("if") == '$GLOG_REMEDIATE == "false"'
                             and r.get("when") == "never" for r in rules))
 
+    def test_remediate_stage_never_runs_on_merge_request_pipelines(self):
+        # The porter pushing from an MR pipeline opens a new MR, whose
+        # pipeline remediates again: an MR-spawning feedback loop.
+        rules = self.doc["glog-remediate"]["rules"]
+        self.assertTrue(any(r.get("if") == '$CI_PIPELINE_SOURCE == "merge_request_event"'
+                            and r.get("when") == "never" for r in rules))
+
+    def test_scan_stage_still_gates_merge_requests(self):
+        # scan must keep running on MR pipelines (that is the security gate);
+        # only remediation is loop-prone.
+        self.assertNotIn("rules", self.doc["glog-scan"])
+
 
 class DriverFetchTests(unittest.TestCase):
     """The project never vendors the driver; the fetched list must exist."""
@@ -65,7 +77,8 @@ class DriverFetchTests(unittest.TestCase):
         for line in self.text.splitlines():
             s = line.strip()
             if s.startswith("for f in ") and "do" in s:
-                return s[len("for f in "):].rsplit(" do", 1)[0].split()
+                body = s[len("for f in "):].rsplit(" do", 1)[0]
+                return [tok.rstrip(";") for tok in body.split()]
         self.fail("driver fetch loop missing")
 
     def test_fetched_files_exist_at_repo_root(self):
@@ -108,7 +121,7 @@ class StageScriptTests(unittest.TestCase):
         # $$VAR raw expansion is unreliable (bash rewrites $$ as the PID),
         # so the hook is written to .glog-deps.sh and executed.
         before = "\n".join(self.doc[".glog-driver"]["before_script"])
-        self.assertIn('printf \'%s\n' "$GLOG_DEPS_BEFORE" > .glog-deps.sh', before)
+        self.assertIn("printf '%s\\n' \"$GLOG_DEPS_BEFORE\" > .glog-deps.sh", before)
         self.assertIn("bash .glog-deps.sh", before)
         self.assertNotIn("$$GLOG_DEPS_BEFORE", before)
 

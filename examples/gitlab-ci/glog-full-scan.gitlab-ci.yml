@@ -107,6 +107,13 @@ glog-remediate:
   stage: glog-remediate
   needs: ["glog-scan"] # brings the .glog/ scan artifacts (SARIF included)
   rules:
+    # NEVER on merge-request pipelines: the porter would push a remediation
+    # branch from the MR head and open a new MR, whose pipeline remediates
+    # again - an MR-spawning feedback loop (observed on a live instance:
+    # !9 -> !10 -> !11 in one afternoon). Scan above still gates the MR;
+    # remediation runs on branch pipelines (push/schedule/api/web).
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
     - if: $GLOG_REMEDIATE == "false"
       when: never
     - when: on_success
