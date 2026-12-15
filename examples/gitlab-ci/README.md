@@ -97,6 +97,14 @@ intermediates, raw per-stage SARIF, and stage working directories are pruned
 by default. Set the `GLOG_KEEP_OPTIONAL=true` CI variable to keep the full
 diagnostic set - do that when auditing a gate revert or a triage demotion.
 
+## Merge requests
+
+`glog-scan` runs on merge-request pipelines, so every MR gets the SAST/SCA
+verdict. `glog-remediate` deliberately never runs there: a porter pushing
+from an MR pipeline would open a new MR whose pipeline remediates again -
+an MR-spawning feedback loop. Remediation (fixes + MR + issue linking)
+runs on branch pipelines (push/schedule/api/web).
+
 ## Troubleshooting (all observed on live CE 19.6 pipelines)
 
 | symptom | cause | fix |
