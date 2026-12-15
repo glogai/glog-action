@@ -234,6 +234,47 @@ def parse_progress(progress_lines, triaged_sarif):
     return fix_groups, fixed_fps, reverted_fps
 
 
+def _issue_fingerprint(issue: dict) -> str:
+    m = re.search(r"glog-fingerprint:\s*([^\s]+)", issue.get("description") or "")
+    return m.group(1) if m else ""
+
+
+def _rendered_fixed_count(body: str) -> int:
+    m = re.search(r"\|\s*code findings fixed in this PR\s*\|\s*(\d+)", body or "")
+    return int(m.group(1)) if m else 0
+
+
+def _append_linked_issues(body: str, closes: list, rendered_fixed: int) -> str:
+    if not closes:
+        return body
+    lines = ["", "## Linked issues", ""]
+    lines += [f"- Closes #{n}" for n in closes]
+    if len(closes) != rendered_fixed:
+        lines += ["", f"> Count note: the summary lists {rendered_fixed} unique rendered "
+                      f"fix(es); this section closes {len(closes)} gate-verified finding "
+                      f"fingerprint(s)."]
+    return body.rstrip() + "\n" + "\n".join(lines) + "\n"
+
+
+def _cleanup_stale_fix_ready(client, fixed_fps) -> int:
+    """Remove the 'ready to merge' marker from issues that are no longer fixed.
+
+    This keeps issue labels honest across retries/re-runs: a fingerprint may be
+    labelled ready by an earlier run and then regress (or be excluded) later.
+    """
+    fixed_fps = set(fixed_fps or [])
+    cleaned = 0
+    for iss in client.list_issues(labels="glog-fix-ready", state="opened"):
+        fp = _issue_fingerprint(iss)
+        iid = iss.get("iid")
+        if iid is None or fp in fixed_fps:
+            continue
+        client.ensure_label("glog-fix-pending", LABEL_COLORS.get("glog-fix-pending", "1d76db"))
+        _relabel(client, iid, add=["glog-fix-pending"], remove=["glog-fix-ready"])
+        cleaned += 1
+    return cleaned
+
+
 def _is_stale_branch_400(code: int, payload) -> bool:
     """True for GitLab's misleading "source_branch does not exist" 400, which
     the branch cache can return for a ref that was pushed seconds ago and that
@@ -433,10 +474,14 @@ def run(repo_dir, base_url, token, project_id, run_id, target, *,
         progress_lines = []
     fix_groups, fixed_fps, reverted_fps = parse_progress(progress_lines, triaged)
 
+    stale_ready = _cleanup_stale_fix_ready(client, fixed_fps) if not dry_run else 0
+    if stale_ready:
+        log(f"Cleared glog-fix-ready from {stale_ready} stale issue(s).")
+
     # Everything the progress log did not attribute (new files, cross-file).
     if not fix_groups and not fixed_fps:
         log("No gate-verified source fixes; skipping merge request.")
-        return {"issues_created": created_iids, "mr": None}
+        return {"issues_created": created_iids, "mr": None, "stale_ready_cleared": stale_ready}
 
     base = target or "main"
     branch = f"glog/remediation-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -546,11 +591,12 @@ def run(repo_dir, base_url, token, project_id, run_id, target, *,
                      f"for a manual fix.")
 
     if closes:
-        mr_body += "\n\n## Linked issues\n\n" + "".join(f"- Closes #{n}\n" for n in closes)
+        mr_body = _append_linked_issues(mr_body, closes, _rendered_fixed_count(mr_body))
         client.request("PUT", f"/merge_requests/{mr_iid}", {"description": mr_body})
 
     return {"issues_created": created_iids, "mr": mr_iid, "branch": branch,
-            "closes": closes, "fixed": len(fixed_fps), "reverted": len(reverted_fps)}
+            "closes": closes, "fixed": len(fixed_fps), "reverted": len(reverted_fps),
+            "stale_ready_cleared": stale_ready}
 
 
 def _relabel(client, iid, add=(), remove=()):

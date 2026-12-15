@@ -251,14 +251,31 @@ def render(glog: Path, repo: str, run_id: str, server: str) -> str:
 
     # ---- summary table -----------------------------------------------------
     lines += ["## Summary", "", "| area | result |", "|---|---|"]
+    rendered_fixed = len(fixed)
     if code_counts:
-        lines.append(f"| code findings analysed | {code_counts.get('input_findings', 0)} |")
-        lines.append(f"| code findings fixed in this PR | {code_counts.get('findings_fixed', len(fixed))} |")
-        reverted = code_counts.get("fix_reverted_by_gate", 0)
+        input_findings = int(code_counts.get("input_findings", 0) or 0)
+        considered = int(code_counts.get("considered", input_findings) or 0)
+        lines.append(f"| code findings analysed | {input_findings} |")
+        if considered != input_findings:
+            lines.append(f"| code findings considered for fix | {considered} |")
+        for key, label in (
+            ("excluded_by_filter", "code findings excluded before fix"),
+            ("findings_skipped_by_agent", "code findings skipped by the fix agent"),
+            ("fix_not_attempted", "code fixes not attempted"),
+        ):
+            count = int(code_counts.get(key, 0) or 0)
+            if count:
+                lines.append(f"| {label} | {count} |")
+        lines.append(f"| code findings fixed in this PR | {rendered_fixed} |")
+        reported_fixed = code_counts.get("findings_fixed")
+        if reported_fixed is not None and int(reported_fixed or 0) != rendered_fixed:
+            lines.append(f"| gate-verified finding fingerprints | {int(reported_fixed or 0)} |")
+            lines.append(f"| unique rendered fixed findings | {rendered_fixed} |")
+        reverted = int(code_counts.get("fix_reverted_by_gate", 0) or 0)
         if reverted:
             lines.append(f"| attempted but not kept (re-verification) | {reverted} |")
     else:
-        lines.append(f"| code findings fixed in this PR | {len(fixed)} |")
+        lines.append(f"| code findings fixed in this PR | {rendered_fixed} |")
     if deps_applied or deps_pending:
         lines.append(f"| vulnerable dependencies upgraded | {len(deps_applied)} |")
         lines.append(f"| advisories still open | {len(deps_pending)} |")
@@ -272,7 +289,8 @@ def render(glog: Path, repo: str, run_id: str, server: str) -> str:
     # ---- fixed code findings ----------------------------------------------
     if fixed:
         lines += ["## Fixed findings", ""]
-        for item in sorted(fixed, key=lambda i: (_sev_rank(str(i.get("severity", ""))), i["file"])):
+        ordered = sorted(fixed, key=lambda i: (_sev_rank(str(i.get("severity", ""))), i["file"]))
+        for item in ordered[:50]:
             where = item["file"] + (f":{item['line']}" if item.get("line") else "")
             tags = []
             if item.get("severity"):
@@ -283,6 +301,8 @@ def render(glog: Path, repo: str, run_id: str, server: str) -> str:
                 tags.append("CWE-" + (first.split("-")[-1] if "-" in first else first))
             suffix = f" ({', '.join(tags)})" if tags else ""
             lines.append(f"- `{where}` — **{item['title']}**{suffix}")
+        if len(ordered) > 50:
+            lines.append(f"\n…and {len(ordered) - 50} more (see the scan artifacts).")
         lines.append("")
 
     # ---- library upgrades ---------------------------------------------------
