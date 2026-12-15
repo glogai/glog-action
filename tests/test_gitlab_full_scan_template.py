@@ -94,6 +94,13 @@ class DriverFetchTests(unittest.TestCase):
         self.assertEqual(self.doc["variables"]["GLOG_REF"], "v1")
         self.assertIn("$GLOG_RAW_BASE/$GLOG_REF/$f", self.text)
 
+    def test_remediation_throughput_defaults_are_bounded(self):
+        v = self.doc["variables"]
+        self.assertEqual(v["GLOG_REMEDIATION_CONCURRENCY"], "8")
+        self.assertEqual(v["GLOG_REMEDIATION_FIX_CONCURRENCY"], "2")
+        self.assertEqual(v["GLOG_REMEDIATION_AGENT_TIMEOUT"], "900")
+        self.assertEqual(v["GLOG_REMEDIATION_STALL_SECONDS"], "300")
+
 
 class StageScriptTests(unittest.TestCase):
     def setUp(self):

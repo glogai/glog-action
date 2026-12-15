@@ -4,8 +4,9 @@
 # (one commit per gate-verified fix, `Closes #N` lines, lifecycle labels).
 #
 # The driver scripts are fetched from glogai/glog-action at $GLOG_REF, so a
-# project never carries a vendored copy that can drift; pin $GLOG_REF to a
-# commit SHA for reproducible runs.
+# project never carries a vendored copy that can drift. For production/client
+# runs, pin both the included template URL and $GLOG_REF to the same 40-character
+# commit SHA. Feature branches and moving tags are convenient for trials only.
 #
 # Minimal project setup (all three keys are project CI variables, GLOG_TOKEN
 # masked):  GLOG_TOKEN, GITLAB_PAT (a project access token with api +
@@ -13,7 +14,7 @@
 # GLOG_IGNORE, GLOG_JOB_IMAGE and GLOG_DEPS_BEFORE:
 #
 #   include:
-#     - remote: "https://raw.githubusercontent.com/glogai/glog-action/v1/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
+#     - remote: "https://raw.githubusercontent.com/glogai/glog-action/<commit-sha>/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
 #   variables:
 #     GLOG_LANG: "python,secrets"
 #     GLOG_IGNORE: "__pycache__,payloads"
@@ -35,6 +36,8 @@
 stages: [glog-scan, glog-remediate]
 
 variables:
+  # Trial default only; production projects should override GLOG_REF with the
+  # same immutable 40-character commit SHA used in the included template URL.
   GLOG_REF: "v1"
   GLOG_RAW_BASE: "https://raw.githubusercontent.com/glogai/glog-action"
   GLOG_REGISTRY: "ghcr.io/glogai/"
@@ -46,6 +49,13 @@ variables:
   GLOG_MIN_SEVERITY: "LOW"
   GLOG_REMEDIATE: "true"
   GLOG_REMEDIATE_MAX_FINDINGS: ""
+  # Remediation throughput guardrails: triage can batch, fix attempts can run
+  # in bounded parallel while the verification gate stays serial, and wedged
+  # agent streams are capped instead of running to the relay's full timeout.
+  GLOG_REMEDIATION_CONCURRENCY: "8"
+  GLOG_REMEDIATION_FIX_CONCURRENCY: "2"
+  GLOG_REMEDIATION_AGENT_TIMEOUT: "900"
+  GLOG_REMEDIATION_STALL_SECONDS: "300"
   GLOG_MR_MAX_ISSUES: "10"
   # Runner-side mount for tool caches (see README); harmless when absent.
   GLOG_CACHE_DIR: "/glog-cache"

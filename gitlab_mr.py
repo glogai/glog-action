@@ -72,6 +72,26 @@ LABEL_COLORS = {
     "glog-gate-reverted": "d93f0b",
 }
 
+MR_PIPELINE_SOURCE = "merge_request_event"
+
+
+def ensure_not_merge_request_pipeline(env=None) -> str | None:
+    """Defense-in-depth guard against the MR-spawning porter loop.
+
+    The CI template already rules `glog-remediate` off for merge-request
+    pipelines, but a copied/modified template can drop that rule. Keep the
+    refusal close to the GitLab mutation code too: opening an MR from an MR
+    pipeline can immediately trigger another remediation MR.
+    """
+    source = (os.environ if env is None else env).get("CI_PIPELINE_SOURCE", "")
+    if source == MR_PIPELINE_SOURCE:
+        return (
+            "gitlab_mr.py must never run on merge-request pipelines; it can push "
+            "remediation branches and open MRs, which re-triggers MR pipelines. "
+            "Run remediation on branch pipelines (push/schedule/api/web) instead."
+        )
+    return None
+
 
 def pick_fingerprint(result: dict) -> str | None:
     """The identity an issue is keyed by, in the same precedence the GitHub
@@ -349,6 +369,10 @@ def load_scan_sarif(glog_dir: str):
 
 def run(repo_dir, base_url, token, project_id, run_id, target, *,
         max_issues=10, max_closes=150, dry_run=False, log=print):
+    refusal = ensure_not_merge_request_pipeline()
+    if refusal:
+        return {"error": refusal, "issues_created": [], "mr": None}
+
     glog = os.path.join(repo_dir, ".glog")
     client = GitLabClient(base_url, token, project_id)
 
@@ -559,6 +583,11 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true",
                     default=os.environ.get("GLOG_MR_DRY_RUN", "").lower() == "true")
     a = ap.parse_args(argv)
+
+    refusal = ensure_not_merge_request_pipeline()
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        return 3
 
     if not a.dry_run and not (a.token and a.project):
         print("ERROR: GITLAB_PAT and CI_PROJECT_ID are required (or --dry-run).", file=sys.stderr)
