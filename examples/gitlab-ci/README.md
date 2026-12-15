@@ -11,7 +11,27 @@ Unlike the GitHub action, nothing is vendored into the project: the driver
 scripts (`glog.sh`, `images.env`, `pr_body.py`, `sca_cli_fetch.py`,
 `rebuild_client.py`, `gitlab_mr.py`) are fetched from
 `$GLOG_RAW_BASE/$GLOG_REF` at job start, so the repo can never drift from the
-action. Pin `GLOG_REF` to a commit SHA for reproducibility.
+action. For client and production pipelines, pin both the include URL and
+`GLOG_REF` to the same immutable commit SHA.
+
+## Production pinning
+
+Use the same 40-character commit SHA for the included template and the fetched
+driver:
+
+```yaml
+include:
+  - remote: "https://raw.githubusercontent.com/glogai/glog-action/<commit-sha>/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
+
+variables:
+  GLOG_REF: "<commit-sha>"
+```
+
+Do not use `main`, `v1`, or feature branches such as `feat/*` for production
+projects; they are mutable and can change the scan/remediation behavior under
+the client's nose. The template's `v1` default is a convenience for trials only.
+When the driver needs to be upgraded, cut a release or pin a reviewed commit SHA
+and roll it out through a merge request.
 
 ## Project setup
 
@@ -19,8 +39,9 @@ action. Pin `GLOG_REF` to a commit SHA for reproducibility.
 
 ```yaml
 include:
-  - remote: "https://raw.githubusercontent.com/glogai/glog-action/v1/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
+  - remote: "https://raw.githubusercontent.com/glogai/glog-action/<commit-sha>/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
 variables:
+  GLOG_REF: "<commit-sha>"
   GLOG_LANG: "javascript,secrets"
   GLOG_IGNORE: "node_modules,public"
   GLOG_JOB_IMAGE: "node:20-bookworm"        # image that can build the project
@@ -96,6 +117,21 @@ body. Scanner logs, false-positive dumps, rejected/accepted patch scratch
 intermediates, raw per-stage SARIF, and stage working directories are pruned
 by default. Set the `GLOG_KEEP_OPTIONAL=true` CI variable to keep the full
 diagnostic set - do that when auditing a gate revert or a triage demotion.
+
+## Speed defaults
+
+The template sets bounded, conservative remediation throughput defaults:
+
+| variable | default | purpose |
+|---|---:|---|
+| `GLOG_REMEDIATION_CONCURRENCY` | `8` | batches LLM triage calls |
+| `GLOG_REMEDIATION_FIX_CONCURRENCY` | `2` | runs a bounded number of fix attempts concurrently while keeping the verification gate serial |
+| `GLOG_REMEDIATION_AGENT_TIMEOUT` | `900` | caps a single fix-agent attempt instead of inheriting the relay's full upper bound |
+| `GLOG_REMEDIATION_STALL_SECONDS` | `300` | aborts wedged agent streams after 5 minutes of no output |
+
+Raise `GLOG_REMEDIATION_FIX_CONCURRENCY` only when runner RAM and LLM relay
+capacity are known good. The verification gate remains serial, but each fix
+worker uses project-tree copies, so CPU and RAM are the practical limit.
 
 ## Merge requests
 

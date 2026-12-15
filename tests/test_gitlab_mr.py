@@ -11,9 +11,12 @@ Run: python3 -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import gitlab_mr  # noqa: E402
@@ -202,6 +205,46 @@ class StaleBranchRetryTests(unittest.TestCase):
         self.assertFalse(gitlab_mr._is_stale_branch_400(
             401, {"message": {"source_branch": ["does not exist"]}}))
         self.assertFalse(gitlab_mr._is_stale_branch_400(409, {}))
+
+
+class MergeRequestPipelineGuardTests(unittest.TestCase):
+    def test_refuses_merge_request_pipeline(self):
+        msg = gitlab_mr.ensure_not_merge_request_pipeline(
+            {"CI_PIPELINE_SOURCE": "merge_request_event"})
+        self.assertIsNotNone(msg)
+        self.assertIn("merge-request pipelines", msg)
+
+    def test_allows_branch_pipelines(self):
+        for source in ("push", "schedule", "api", "web"):
+            self.assertIsNone(gitlab_mr.ensure_not_merge_request_pipeline(
+                {"CI_PIPELINE_SOURCE": source}))
+
+    def test_allows_unconfigured_environment(self):
+        self.assertIsNone(gitlab_mr.ensure_not_merge_request_pipeline({}))
+
+    def test_run_refuses_before_gitlab_client(self):
+        with mock.patch.dict(os.environ, {"CI_PIPELINE_SOURCE": "merge_request_event"},
+                             clear=False):
+            result = gitlab_mr.run(".", "http://gitlab.invalid", "token", "1", "1", "main",
+                                   dry_run=True)
+        self.assertIn("error", result)
+        self.assertIsNone(result["mr"])
+        self.assertEqual(result["issues_created"], [])
+
+    def test_main_refuses_dry_run_on_merge_request_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"CI_PIPELINE_SOURCE": "merge_request_event"},
+                                 clear=False):
+                rc = gitlab_mr.main([
+                    "--dir", tmp,
+                    "--base-url", "http://gitlab.invalid",
+                    "--token", "token",
+                    "--project", "1",
+                    "--run-id", "1",
+                    "--target", "main",
+                    "--dry-run",
+                ])
+            self.assertEqual(rc, 3)
 
 
 if __name__ == "__main__":
