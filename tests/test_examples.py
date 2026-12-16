@@ -57,6 +57,13 @@ class ExampleTests(unittest.TestCase):
         self.assertIn("'--sca-lite'", ps1)
         self.assertIn("'--sca-quality'", ps1)
 
+    def test_action_exposes_commit_report_input(self):
+        action = yaml.safe_load((REPO / "action.yml").read_text())
+        self.assertIn("commit-report", action["inputs"])
+        self.assertEqual(action["inputs"]["commit-report"]["default"], "true")
+        text = (REPO / "examples/github-actions/full-scan.yml").read_text()
+        self.assertIn("commit-report: 'false'", text)
+
 
 if __name__ == "__main__":
     unittest.main()
