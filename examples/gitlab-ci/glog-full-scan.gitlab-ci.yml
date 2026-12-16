@@ -184,28 +184,58 @@ glog-merge-gate:
           print("glog-merge-gate: not running inside a merge-request pipeline", file=sys.stderr)
           raise SystemExit(1)
 
-      host = os.environ.get("CI_SERVER_HOST") or "localhost"
-      port = os.environ.get("CI_SERVER_PORT") or "80"
-      base = os.environ.get("CI_API_V4_URL") or f"http://{host}:{port}/api/v4"
+      def api_bases():
+          port = os.environ.get("CI_SERVER_PORT") or "80"
+          hosts = [
+              os.environ.get("GITLAB_API_BASE"),
+              os.environ.get("GITLAB_BASE_URL"),
+              os.environ.get("CI_API_V4_URL"),
+              os.environ.get("CI_SERVER_URL"),
+          ]
+          bases = []
+          for value in hosts:
+              if not value:
+                  continue
+              value = value.rstrip("/")
+              if value.endswith("/api/v4"):
+                  bases.append(value)
+              elif value.endswith("/api"):
+                  bases.append(value + "/v4")
+              else:
+                  bases.append(value + "/api/v4")
+          ci_host = os.environ.get("CI_SERVER_HOST")
+          if ci_host and ci_host not in ("127.0.0.1", "localhost", "0.0.0.0"):
+              bases.append(f"http://{ci_host}:{port}/api/v4")
+          # Docker jobs commonly cannot reach the instance through loopback
+          # addresses, so try the usual docker bridge hosts as well.
+          for docker_host in ("host.docker.internal", "gateway.docker.internal", "172.17.0.1"):
+              bases.append(f"http://{docker_host}:{port}/api/v4")
+          seen, out = set(), []
+          for base in bases:
+              if base not in seen:
+                  seen.add(base)
+                  out.append(base)
+          return out
+
       token = os.environ.get("GITLAB_PAT") or os.environ.get("CI_JOB_TOKEN")
       if not token:
           print("glog-merge-gate: GITLAB_PAT or CI_JOB_TOKEN is required", file=sys.stderr)
           raise SystemExit(1)
 
       header = "PRIVATE-TOKEN" if os.environ.get("GITLAB_PAT") else "JOB-TOKEN"
-      url = f"{base}/projects/{project}/merge_requests/{iid}"
-      try:
-          with urllib.request.urlopen(urllib.request.Request(url, headers={header: token})) as response:
-              data = json.load(response)
-      except urllib.error.HTTPError as exc:
-          print(
-              f"glog-merge-gate: cannot read MR labels ({exc.code}): "
-              f"{exc.read().decode(errors='replace')[:500]}",
-              file=sys.stderr,
-          )
-          raise SystemExit(1)
-      except Exception as exc:  # noqa: BLE001 - the gate must fail closed
-          print(f"glog-merge-gate: cannot read MR labels: {exc}", file=sys.stderr)
+      last_error = None
+      for base in api_bases():
+          url = f"{base}/projects/{project}/merge_requests/{iid}"
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, headers={header: token}), timeout=10) as response:
+                  data = json.load(response)
+              break
+          except urllib.error.HTTPError as exc:
+              last_error = f"{base} HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}"
+          except Exception as exc:  # noqa: BLE001 - try the next reachable API host
+              last_error = f"{base}: {exc}"
+      else:
+          print(f"glog-merge-gate: cannot read MR labels; {last_error}", file=sys.stderr)
           raise SystemExit(1)
 
       labels = [str(item).strip().lower() for item in (data.get("labels") or [])]

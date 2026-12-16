@@ -51,6 +51,8 @@ class TemplateStructureTests(unittest.TestCase):
         script = "\n".join(gate["script"])
         self.assertIn("security-review-approved", script)
         self.assertIn("missing required label", script)
+        self.assertIn("host.docker.internal", script)
+        self.assertIn("172.17.0.1", script)
         self.assertIn("GLOG_REQUIRE_SECURITY_APPROVAL", self.doc["variables"])
         self.assertEqual(self.doc["variables"]["GLOG_SECURITY_APPROVAL_LABEL"],
                          "security-review-approved")
