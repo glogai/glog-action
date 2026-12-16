@@ -16,7 +16,7 @@
 #   include:
 #     - remote: "https://raw.githubusercontent.com/glogai/glog-action/<commit-sha>/examples/gitlab-ci/glog-full-scan.gitlab-ci.yml"
 #   variables:
-#     GLOG_LANG: "python,secrets"
+#     GLOG_LANG: "python,secrets,oss"
 #     GLOG_IGNORE: "__pycache__,payloads"
 #     GLOG_JOB_IMAGE: "python:3.12-slim"
 #     GLOG_DEPS_BEFORE: |
@@ -44,7 +44,9 @@ variables:
   GLOG_CLIENT: "test"
   GLOG_ENV: "dev"
   GLOG_JOB_IMAGE: "python:3.12-slim"
-  GLOG_LANG: "python,secrets"
+  # oss belongs in the scan stage: dependency remediation consumes its
+  # .glog/sca-findings.json sidecar and should not pay for depscan again.
+  GLOG_LANG: "python,secrets,oss"
   GLOG_IGNORE: ""
   GLOG_MIN_SEVERITY: "LOW"
   GLOG_REMEDIATE: "true"
