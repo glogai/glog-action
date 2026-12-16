@@ -33,7 +33,7 @@
 # images with git + curl (docker-cli and python3 are installed here when the
 # image lacks them); plan ~8 GB of RAM per concurrent job.
 
-stages: [glog-scan, glog-remediate]
+stages: [glog-scan, glog-remediate, glog-merge-gate]
 
 variables:
   # Trial default only; production projects should override GLOG_REF with the
@@ -57,6 +57,11 @@ variables:
   GLOG_REMEDIATION_AGENT_TIMEOUT: "900"
   GLOG_REMEDIATION_STALL_SECONDS: "300"
   GLOG_MR_MAX_ISSUES: "10"
+  # CE has no required-approvals rule, so the merge gate is CI-enforced: an
+  # MR stays red until a human applies the approval label and the job is
+  # re-run. Set to "false" only in throwaway/trial projects.
+  GLOG_REQUIRE_SECURITY_APPROVAL: "true"
+  GLOG_SECURITY_APPROVAL_LABEL: "security-review-approved"
   # Runner-side mount for tool caches (see README); harmless when absent.
   GLOG_CACHE_DIR: "/glog-cache"
   PIP_CACHE_DIR: "$GLOG_CACHE_DIR/pip"
@@ -146,3 +151,71 @@ glog-remediate:
     paths:
       - .glog/
     expire_in: 2 weeks
+
+glog-merge-gate:
+  stage: glog-merge-gate
+  image: $GLOG_JOB_IMAGE
+  needs: []
+  timeout: 10m
+  variables:
+    GIT_STRATEGY: none
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: always
+    - when: never
+  allow_failure: false
+  script:
+    - |
+      python3 - <<'PY'
+      import json
+      import os
+      import sys
+      import urllib.error
+      import urllib.request
+
+      if (os.environ.get("GLOG_REQUIRE_SECURITY_APPROVAL") or "true").lower() == "false":
+          print("glog-merge-gate: disabled by GLOG_REQUIRE_SECURITY_APPROVAL=false")
+          raise SystemExit(0)
+
+      label = os.environ.get("GLOG_SECURITY_APPROVAL_LABEL") or "security-review-approved"
+      iid = os.environ.get("CI_MERGE_REQUEST_IID")
+      project = os.environ.get("CI_PROJECT_ID")
+      if not iid or not project:
+          print("glog-merge-gate: not running inside a merge-request pipeline", file=sys.stderr)
+          raise SystemExit(1)
+
+      host = os.environ.get("CI_SERVER_HOST") or "localhost"
+      port = os.environ.get("CI_SERVER_PORT") or "80"
+      base = os.environ.get("CI_API_V4_URL") or f"http://{host}:{port}/api/v4"
+      token = os.environ.get("GITLAB_PAT") or os.environ.get("CI_JOB_TOKEN")
+      if not token:
+          print("glog-merge-gate: GITLAB_PAT or CI_JOB_TOKEN is required", file=sys.stderr)
+          raise SystemExit(1)
+
+      header = "PRIVATE-TOKEN" if os.environ.get("GITLAB_PAT") else "JOB-TOKEN"
+      url = f"{base}/projects/{project}/merge_requests/{iid}"
+      try:
+          with urllib.request.urlopen(urllib.request.Request(url, headers={header: token})) as response:
+              data = json.load(response)
+      except urllib.error.HTTPError as exc:
+          print(
+              f"glog-merge-gate: cannot read MR labels ({exc.code}): "
+              f"{exc.read().decode(errors='replace')[:500]}",
+              file=sys.stderr,
+          )
+          raise SystemExit(1)
+      except Exception as exc:  # noqa: BLE001 - the gate must fail closed
+          print(f"glog-merge-gate: cannot read MR labels: {exc}", file=sys.stderr)
+          raise SystemExit(1)
+
+      labels = [str(item).strip().lower() for item in (data.get("labels") or [])]
+      if label.lower() not in labels:
+          print(
+              f"glog-merge-gate: missing required label {label!r}. Apply the label, "
+              "then re-run this pipeline before merging.",
+              file=sys.stderr,
+          )
+          raise SystemExit(1)
+
+      print(f"glog-merge-gate: approved by label {label}")
+      PY
