@@ -33,10 +33,27 @@ class TemplateStructureTests(unittest.TestCase):
     def setUp(self):
         self.doc = _load()
 
-    def test_stages_are_scan_then_remediate(self):
-        self.assertEqual(self.doc["stages"], ["glog-scan", "glog-remediate"])
+    def test_stages_are_scan_then_remediate_then_merge_gate(self):
+        self.assertEqual(self.doc["stages"],
+                         ["glog-scan", "glog-remediate", "glog-merge-gate"])
         self.assertEqual(self.doc["glog-scan"]["stage"], "glog-scan")
         self.assertEqual(self.doc["glog-remediate"]["stage"], "glog-remediate")
+        self.assertEqual(self.doc["glog-merge-gate"]["stage"], "glog-merge-gate")
+
+    def test_merge_gate_enforces_security_approval_label(self):
+        gate = self.doc["glog-merge-gate"]
+        self.assertEqual(gate["needs"], [])
+        self.assertFalse(gate["allow_failure"])
+        rules = gate["rules"]
+        self.assertTrue(any(r.get("if") == '$CI_PIPELINE_SOURCE == "merge_request_event"'
+                            and r.get("when") == "always" for r in rules))
+        self.assertTrue(any(r.get("when") == "never" for r in rules))
+        script = "\n".join(gate["script"])
+        self.assertIn("security-review-approved", script)
+        self.assertIn("missing required label", script)
+        self.assertIn("GLOG_REQUIRE_SECURITY_APPROVAL", self.doc["variables"])
+        self.assertEqual(self.doc["variables"]["GLOG_SECURITY_APPROVAL_LABEL"],
+                         "security-review-approved")
 
     def test_remediate_waits_on_scan_and_carries_artifacts(self):
         self.assertEqual(self.doc["glog-remediate"]["needs"], ["glog-scan"])

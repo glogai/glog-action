@@ -141,6 +141,28 @@ from an MR pipeline would open a new MR whose pipeline remediates again -
 an MR-spawning feedback loop. Remediation (fixes + MR + issue linking)
 runs on branch pipelines (push/schedule/api/web).
 
+## CE merge approval
+
+GitLab CE cannot require approvals in the merge widget, so the template adds
+`glog-merge-gate` as a CI-enforced stand-in. On merge-request pipelines it
+fails unless the MR has the `security-review-approved` label.
+
+Workflow:
+
+1. reviewer checks scan findings, dependency proof, CI, and diff;
+2. reviewer applies `security-review-approved`;
+3. reviewer re-runs the latest MR pipeline (label changes do not auto-start a
+   new pipeline);
+4. project merge settings still require a successful pipeline and resolved
+   discussions.
+
+The gate is controlled by:
+
+| variable | default | effect |
+|---|---|---|
+| `GLOG_REQUIRE_SECURITY_APPROVAL` | `true` | disable only for throwaway/trial projects |
+| `GLOG_SECURITY_APPROVAL_LABEL` | `security-review-approved` | label that unlocks the gate |
+
 ## Troubleshooting (all observed on live CE 19.6 pipelines)
 
 | symptom | cause | fix |
