@@ -389,6 +389,9 @@ run_remediation() {
       -e GLOG_REMEDIATION_STALL_SECONDS="${GLOG_REMEDIATION_STALL_SECONDS:-}" \
       -e GLOG_REMEDIATION_SALVAGE_PARTIAL="${GLOG_REMEDIATION_SALVAGE_PARTIAL:-}" \
       -e GLOG_REMEDIATION_RETRY_ON_REVERT="${GLOG_REMEDIATION_RETRY_ON_REVERT:-}" \
+      -e GLOG_REMEDIATION_RETRY_TIMEOUTS="${GLOG_REMEDIATION_RETRY_TIMEOUTS:-}" \
+      -e GLOG_REMEDIATION_HEARTBEAT_SECONDS="${GLOG_REMEDIATION_HEARTBEAT_SECONDS:-}" \
+      -e GLOG_LLM_MAX_TOKENS="${GLOG_LLM_MAX_TOKENS:-}" \
       -v "$path":/app \
       "$run_image"; then
     echo "WARNING: AI remediation failed; see $path/.glog/glog-ai-remediation-report.md. Scan results are unaffected." >&2
