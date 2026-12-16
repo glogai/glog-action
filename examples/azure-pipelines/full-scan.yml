@@ -1,0 +1,104 @@
+# Example Azure Pipelines full workflow: SAST, SBOM, CBOM, VEX, supply chain,
+# and optional AI/dependency remediation.
+#
+# Use a self-hosted agent pool that provides Docker, or replace `docker` with
+# Podman after a runtime adapter exists. Microsoft-hosted agents do not provide
+# the privileged Docker runtime required by the full scanner stages; use
+# examples/azure-pipelines/scan-and-vex.yml for docker-free sca-lite.
+#
+# Agent/pipeline variables:
+#   GLOG_LANG        plain, default python,secrets
+#   GLOG_CLIENT      plain tenant slug
+#   GLOG_ENV         plain dev/empty
+#   GLOG_API_URL     plain optional self-hosted backend URL
+#   GLOG_TOKEN       secret Glog server token
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  name: self-hosted
+
+steps:
+  - bash: |
+      set -e
+      if ! command -v docker >/dev/null 2>&1; then
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends docker-cli ca-certificates curl python3
+      fi
+      if ! command -v python3 >/dev/null 2>&1; then
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends python3
+      fi
+      docker info
+    displayName: Ensure Docker CLI
+
+  - bash: |
+      set -e
+      mkdir -p "$(Agent.TempDirectory)/glog"
+      for f in glog.sh images.env pr_body.py; do
+        curl -fsSL "https://raw.githubusercontent.com/glogai/glog-action/v1/$f" -o "$(Agent.TempDirectory)/glog/$f"
+      done
+    displayName: Fetch glog.sh
+
+  - bash: |
+      set -e
+      cd "$(System.DefaultWorkingDirectory)"
+      if [ -f requirements.txt ]; then python3 -m pip install -r requirements.txt; fi
+      if [ -f package-lock.json ]; then npm ci; fi
+    displayName: Install project dependencies
+    condition: succeeded()
+
+  - bash: |
+      set -e
+      export GLOG_BRANCH="$(Build.SourceBranchName)"
+      bash "$(Agent.TempDirectory)/glog/glog.sh" clean scan \
+        --path "$(System.DefaultWorkingDirectory)" \
+        --registry "ghcr.io/glogai/" \
+        --lang "${GLOG_LANG:-python,secrets}" \
+        --ignore ".venv,node_modules,dist,build" \
+        --client "$(GLOG_CLIENT)" \
+        --env "$(GLOG_ENV)" \
+        ${GLOG_API_URL:+--api-url "$GLOG_API_URL"} \
+        --inventory \
+        --sbom \
+        --vex \
+        --cbom \
+        --supply-chain \
+        --supply-chain-format both \
+        --sarif-format-type AZURE \
+        --upload
+    displayName: Glog full scan
+    env:
+      GLOG_TOKEN: $(GLOG_TOKEN)
+    condition: succeeded()
+
+  - bash: |
+      set -e
+      export GLOG_BRANCH="$(Build.SourceBranchName)"
+      bash "$(Agent.TempDirectory)/glog/glog.sh" remediate \
+        --path "$(System.DefaultWorkingDirectory)" \
+        --registry "ghcr.io/glogai/" \
+        --client "$(GLOG_CLIENT)" \
+        --env "$(GLOG_ENV)" \
+        ${GLOG_API_URL:+--api-url "$GLOG_API_URL"} \
+        --remediation-mode patch \
+        --remediate-deps \
+        --remediate-min-severity HIGH \
+        --remediate-max-findings 20
+    displayName: Glog remediation
+    env:
+      GLOG_TOKEN: $(GLOG_TOKEN)
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+  - publish: $(System.DefaultWorkingDirectory)/.glog
+    artifact: glog-scan
+    condition: succeededOrFailed()
+    displayName: Publish Glog artifacts

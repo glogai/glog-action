@@ -1,0 +1,86 @@
+# Example Bitbucket Pipelines full workflow: SAST, SBOM, CBOM, VEX, supply
+# chain, and optional dependency remediation.
+#
+# Bitbucket Cloud managed pipelines have no general privileged runner. This
+# template uses the Docker service for the full Docker-backed scan path. For
+# higher-security or larger workloads, run on a self-managed Bitbucket runner
+# that provides Docker and remove the managed `services: [docker]` path.
+#
+# Repository variables:
+#   GLOG_TOKEN   secured, required for on-prem/server uploads and AI relay
+#   GLOG_CLIENT  plain, tenant slug
+#   GLOG_ENV     plain, dev/empty
+#   GLOG_API_URL plain, optional self-hosted backend URL
+#   GLOG_LANG    plain, default python,secrets
+#
+# Install project dependencies before VEX/remediation for better reachability
+# and dependency-upgrade proof quality.
+
+image: python:3.12-slim
+
+options:
+  max-time: 180
+
+definitions:
+  caches:
+    glog-bin: .glog-bin
+  services:
+    docker:
+      memory: 3072
+  steps:
+    - step: &glog-prefetch
+        name: Prefetch glog.sh
+        caches:
+          - glog-bin
+        script:
+          - if ! command -v curl >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null; fi
+          - mkdir -p .glog-bin
+          - |
+            for f in glog.sh images.env pr_body.py; do
+              if [ ! -f ".glog-bin/$f" ]; then
+                curl -fsSL "https://raw.githubusercontent.com/glogai/glog-action/v1/$f" -o ".glog-bin/$f"
+              fi
+            done
+
+    - step: &glog-scan
+        name: Glog full scan
+        services:
+          - docker
+        caches:
+          - docker
+          - glog-bin
+        script:
+          - if ! command -v docker >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli curl ca-certificates python3 >/dev/null; fi
+          - if ! command -v python3 >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null; fi
+          - docker info >/dev/null
+          - export GLOG_BRANCH="${BITBUCKET_BRANCH:-unknown}"
+          - export GLOG_LANG="${GLOG_LANG:-python,secrets}"
+          - bash .glog-bin/glog.sh clean scan --path "$BITBUCKET_CLONE_DIR" --registry "ghcr.io/glogai/" --lang "$GLOG_LANG" --ignore ".venv,node_modules,dist,build,.glog-bin" --client "$GLOG_CLIENT" --env "$GLOG_ENV" ${GLOG_API_URL:+--api-url "$GLOG_API_URL"} --inventory --sbom --vex --cbom --supply-chain --supply-chain-format both --sarif-format-type STANDARD --upload
+        artifacts:
+          - .glog/**
+
+    - step: &glog-remediate
+        name: Glog remediation
+        services:
+          - docker
+        caches:
+          - docker
+          - glog-bin
+        script:
+          - if ! command -v docker >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq --no-install-recommends docker-cli curl ca-certificates python3 >/dev/null; fi
+          - if ! command -v python3 >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null; fi
+          - docker info >/dev/null
+          - export GLOG_BRANCH="${BITBUCKET_BRANCH:-unknown}"
+          - bash .glog-bin/glog.sh remediate --path "$BITBUCKET_CLONE_DIR" --registry "ghcr.io/glogai/" --client "$GLOG_CLIENT" --env "$GLOG_ENV" ${GLOG_API_URL:+--api-url "$GLOG_API_URL"} --remediation-mode patch --remediate-deps --remediate-min-severity HIGH --remediate-max-findings 20
+        artifacts:
+          - .glog/**
+
+pipelines:
+  default:
+    - step: *glog-prefetch
+    - step: *glog-scan
+    - step: *glog-remediate
+  pull-requests:
+    '**':
+      - step: *glog-prefetch
+      - step: *glog-scan
