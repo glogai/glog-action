@@ -83,6 +83,12 @@ class TemplateStructureTests(unittest.TestCase):
         # only remediation is loop-prone.
         self.assertNotIn("rules", self.doc["glog-scan"])
 
+    def test_scan_default_includes_oss_for_dependency_remediation(self):
+        # --remediate-deps consumes .glog/sca-findings.json from the oss stage;
+        # making it part of the default scan avoids paying for depscan again
+        # inside glog-remediate.
+        self.assertIn("oss", self.doc["variables"]["GLOG_LANG"].split(","))
+
 
 class DriverFetchTests(unittest.TestCase):
     """The project never vendors the driver; the fetched list must exist."""

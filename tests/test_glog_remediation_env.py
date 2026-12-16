@@ -20,6 +20,7 @@ class RemediationEnvPassThroughTests(unittest.TestCase):
         for var in (
             "GLOG_REMEDIATION_CONCURRENCY",
             "GLOG_REMEDIATION_FIX_CONCURRENCY",
+            "GLOG_LLM_REQUESTS_PER_MINUTE",
             "GLOG_REMEDIATION_AGENT_TIMEOUT",
             "GLOG_REMEDIATION_STALL_SECONDS",
         ):
