@@ -53,6 +53,7 @@ jobs:
           supply-chain: 'true'
           sarif-format-type: GITHUB
           upload: 'false'
+          commit-report: 'false'
           on-prem-upload: 'false'
           glog-token: ${{ secrets.GLOG_TOKEN }}
 

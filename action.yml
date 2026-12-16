@@ -247,6 +247,10 @@ inputs:
     description: "Accept a fix only when the project's own build/test/lint ran and passed. Default is false."
     required: false
     default: 'false'
+  commit-report:
+    description: "Stage, commit, and push generated SARIF report. Set 'false' for scan-only PR/MR pipelines that should not modify the head branch. Default true."
+    required: false
+    default: 'true'
 
 runs:
   using: "composite"
@@ -262,6 +266,7 @@ runs:
         NEED_AUTOFIX: ${{ inputs.autofix }}
         NEED_UPLOAD: ${{ inputs.upload }}
         INPUT_SCA_LITE: ${{ inputs.sca-lite }}
+        INPUT_COMMIT_REPORT: ${{ inputs.commit-report }}
         USER_TOKEN: ${{ inputs.github-token }}
       run: |
         set -u
@@ -283,8 +288,9 @@ runs:
         # contents:write -- needed for `git push` of the committed SARIF.
         # sca-lite never produces glog-scan.sarif, so nothing is staged,
         # committed or pushed; demanding write there would reject the
-        # documented `permissions: contents: read` example config.
-        if [ "${INPUT_SCA_LITE:-false}" != "true" ]; then
+        # documented `permissions: contents: read` example config. The same
+        # applies to scan-only pipelines with commit-report=false.
+        if [ "${INPUT_SCA_LITE:-false}" != "true" ] && [ "${INPUT_COMMIT_REPORT:-true}" = "true" ]; then
         code=$(api POST "/repos/$REPO/git/blobs" '{"content":"glog-preflight","encoding":"utf-8"}')
         if [ "$code" != "201" ] && [ "$code" != "200" ]; then
           echo "::warning::contents:write probe returned HTTP $code: $(head -c 300 /tmp/glog_preflight.out)"
@@ -713,6 +719,7 @@ runs:
         include-hidden-files: true   # .glog is a dot-directory
 
     - name: Git Add report
+      if: ${{ inputs.commit-report == 'true' }}
       run: |
         SARIF_PATH="$GITHUB_WORKSPACE/$INPUT_PATH/.glog/glog-scan.sarif"
         if [ -f "$SARIF_PATH" ]; then
@@ -725,7 +732,7 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
 
     - name: Git Add debug log
-      if: ${{ inputs.debug == 'true' }}
+      if: ${{ inputs.debug == 'true' && inputs.commit-report == 'true' }}
       run: |
         LOG_PATH="$GITHUB_WORKSPACE/$INPUT_PATH/.glog/glog-scan.log"
         [ -f "$LOG_PATH" ] && git add -f "$LOG_PATH" || echo "No debug log found, skipping."

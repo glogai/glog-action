@@ -205,6 +205,7 @@ If you see `Unable to upload "./.glog/glog-scan.sarif" as it is not valid SARIF`
 | `remediate-min-severity` | No | `LOW` | Severity floor for the fix agent. |
 | `remediate-max-findings` | No | - | Cap on findings handed to the fix agent. |
 | `remediate-require-verified` | No | `false` | Accept only fixes whose project checks passed. |
+| `commit-report` | No | `true` | Stage/commit/push the generated SARIF report. Set `false` for scan-only PR/MR pipelines that should not modify the head branch. |
 
 ### Supply-chain & reproducible-build example
 
