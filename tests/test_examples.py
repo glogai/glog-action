@@ -19,9 +19,13 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 EXAMPLES = {
     "gitlab-ci/scan-and-vex.yml": "--sca-lite",
+    "gitlab-ci/glog-full-scan.gitlab-ci.yml": "glog.sh",
     "azure-pipelines/scan-and-vex.yml": "--sca-lite",
+    "azure-pipelines/full-scan.yml": "glog.sh",
     "bitbucket-pipelines/scan-and-vex.yml": "--sca-lite",
+    "bitbucket-pipelines/full-scan.yml": "glog.sh clean scan",
     "github-actions/scan-and-vex.yml": "sca-lite: 'true'",
+    "github-actions/full-scan.yml": "uses: glogai/glog-action@v1",
 }
 
 

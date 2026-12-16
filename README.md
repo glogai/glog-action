@@ -236,6 +236,20 @@ the glog-sca CLI from ghcr.io **anonymously**, scan the repo, and fail unless
 `.glog/sbom.cdx.json` contains components. Use them to verify a platform (or
 a ghcr package-visibility change) in one pipeline run.
 
+### Vendor-neutral CI stage model
+
+`examples/ci/README.md` documents the provider-neutral stage contract:
+prefetch pinned `glog.sh`, install project dependencies, scan, publish `.glog/`
+artifacts, remediate only on trusted branch pipelines, then let the provider
+publish SARIF/SBOM/VEX/CBOM and PR/MR status.
+
+Full examples are available for GitHub Actions, GitLab CI, Bitbucket Pipelines,
+and Azure Pipelines. The split-stage model keeps PR/MR pipelines scan-only and
+fast, while branch pipelines can afford AI/dependency remediation. Full Docker
+scans require a runner with Docker access; keep privileged/socket runners
+restricted to trusted internal work and use runner pools or isolated executors
+for client-facing deployments.
+
 
 
 ### Inventory & SBOM examples

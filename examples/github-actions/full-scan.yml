@@ -1,0 +1,108 @@
+# Example GitHub Actions full workflow: SAST, SBOM, CBOM, VEX, supply chain,
+# and optional AI/dependency remediation.
+#
+# This is the split-stage GitHub example:
+#   - pull_request pipelines scan only and publish .glog artifacts
+#   - branch pipelines run scan + remediation and can open a remediation PR
+#
+# GitHub-hosted Linux runners provide Docker for the full scan. For untrusted
+# forks prefer scan-only PR pipelines and keep write permissions only on
+# trusted branch pipelines.
+
+name: glog-full-scan
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  scan-pr:
+    if: github.event_name == 'pull_request'
+    name: Glog scan (PR)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install project dependencies
+        shell: bash
+        run: |
+          set -e
+          if [ -f requirements.txt ]; then python3 -m pip install -r requirements.txt; fi
+          if [ -f package-lock.json ]; then npm ci; fi
+
+      - name: Glog scan
+        uses: glogai/glog-action@v1
+        with:
+          lang: 'python,secrets'
+          ignore: '.venv,node_modules,dist,build,.glog-bin'
+          client: 'test'
+          env: 'dev'
+          inventory: 'true'
+          sbom: 'true'
+          vex: 'true'
+          cbom: 'true'
+          supply-chain: 'true'
+          sarif-format-type: GITHUB
+          upload: 'false'
+          on-prem-upload: 'false'
+          glog-token: ${{ secrets.GLOG_TOKEN }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: glog-scan-pr
+          path: .glog/
+          include-hidden-files: true
+
+  remediate-push:
+    if: github.event_name == 'push'
+    name: Glog scan and remediate (branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: read
+      security-events: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install project dependencies
+        shell: bash
+        run: |
+          set -e
+          if [ -f requirements.txt ]; then python3 -m pip install -r requirements.txt; fi
+          if [ -f package-lock.json ]; then npm ci; fi
+
+      - name: Glog scan and remediate
+        uses: glogai/glog-action@v1
+        with:
+          lang: 'python,secrets'
+          ignore: '.venv,node_modules,dist,build,.glog-bin'
+          client: 'test'
+          env: 'dev'
+          inventory: 'true'
+          sbom: 'true'
+          vex: 'true'
+          cbom: 'true'
+          supply-chain: 'true'
+          sarif-format-type: GITHUB
+          upload: 'true'
+          on-prem-upload: 'true'
+          remediate: 'true'
+          remediate-deps: 'true'
+          remediation-mode: 'local'
+          create-pr: 'true'
+          remediate-min-severity: 'HIGH'
+          remediate-max-findings: '20'
+          glog-token: ${{ secrets.GLOG_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
