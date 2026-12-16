@@ -26,6 +26,7 @@ class RemediationEnvPassThroughTests(unittest.TestCase):
             "GLOG_REMEDIATION_RETRY_TIMEOUTS",
             "GLOG_REMEDIATION_HEARTBEAT_SECONDS",
             "GLOG_LLM_MAX_TOKENS",
+            "GLOG_REMEDIATION_UPLOAD",
         ):
             self.assertIn(f'-e {var}="${{{var}:-}}"', self.body)
 
